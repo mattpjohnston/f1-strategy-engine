@@ -8,12 +8,15 @@ from typing import Literal
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from scipy.optimize import minimize, minimize_scalar
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.inspection import permutation_importance
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, roc_auc_score
+from sklearn.model_selection import GroupKFold
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
+from threadpoolctl import threadpool_limits
 
 from f1strat.data import DRY_COMPOUNDS, RaceData
 from f1strat.models import HierarchicalOnlineForecaster, PriorParams
@@ -651,6 +654,124 @@ def _fit_compound_models(
     return cb0, cm1, priors_map
 
 
+def _apply_platt_scaling(probs: np.ndarray, scale: float, bias: float) -> np.ndarray:
+    """Apply 2-parameter logit calibration to binary probabilities."""
+    p_clip = np.clip(probs, 1e-6, 1.0 - 1e-6)
+    logits = np.log(p_clip / (1.0 - p_clip))
+    z = np.clip(scale * logits + bias, -30.0, 30.0)
+    return np.asarray(1.0 / (1.0 + np.exp(-z)), dtype=float)
+
+
+def _apply_temperature_scaling(probs: np.ndarray, temperature: float) -> np.ndarray:
+    """Apply scalar temperature scaling to multi-class probabilities."""
+    temp = max(float(temperature), 1e-3)
+    log_p = np.log(np.clip(probs, 1e-9, 1.0)) / temp
+    log_p = log_p - np.max(log_p, axis=1, keepdims=True)
+    exp_p = np.exp(log_p)
+    row_sums = np.sum(exp_p, axis=1, keepdims=True)
+    return np.asarray(exp_p / np.maximum(row_sums, 1e-12), dtype=float)
+
+
+def _fit_pit_platt_calibrator(train_rows: list[PitHazardRow]) -> tuple[float, float]:
+    """Fit grouped out-of-fold Platt (scale, bias) strictly on training races."""
+    groups = np.array([r.race_label for r in train_rows])
+    unique_races = np.unique(groups)
+    y_tr = np.array([r.y_pits_next_lap for r in train_rows], dtype=int)
+    if unique_races.size < 3 or int(np.sum(y_tr)) < 20:
+        return (1.0, 0.0)
+
+    x_tr_full = np.vstack([r.full_x for r in train_rows])
+    n_splits = min(5, int(unique_races.size))
+    gkf = GroupKFold(n_splits=n_splits)
+    oof_probs = np.empty(len(y_tr), dtype=float)
+    valid_mask = np.zeros(len(y_tr), dtype=bool)
+    pit_min_leaf = min(40, max(5, len(y_tr) // 10))
+
+    for tr_idx, va_idx in gkf.split(x_tr_full, y_tr, groups):
+        if np.unique(y_tr[tr_idx]).size < 2:
+            continue
+        fold_clf = HistGradientBoostingClassifier(
+            max_depth=4,
+            min_samples_leaf=pit_min_leaf,
+            learning_rate=0.04,
+            max_iter=120,
+            l2_regularization=3.0,
+            random_state=42,
+        )
+        fold_clf.fit(x_tr_full[tr_idx], y_tr[tr_idx])
+        oof_probs[va_idx] = fold_clf.predict_proba(x_tr_full[va_idx])[:, 1]
+        valid_mask[va_idx] = True
+
+    if int(np.sum(valid_mask)) < 50 or np.unique(y_tr[valid_mask]).size < 2:
+        return (1.0, 0.0)
+
+    y_oof = y_tr[valid_mask].astype(float)
+    p_oof = np.clip(oof_probs[valid_mask], 1e-6, 1.0 - 1e-6)
+    z_oof = np.log(p_oof / (1.0 - p_oof))
+
+    def _nll(params: np.ndarray) -> float:
+        z = np.clip(float(params[0]) * z_oof + float(params[1]), -30.0, 30.0)
+        p = np.clip(1.0 / (1.0 + np.exp(-z)), 1e-6, 1.0 - 1e-6)
+        return float(-np.mean(y_oof * np.log(p) + (1.0 - y_oof) * np.log(1.0 - p)))
+
+    opt = minimize(_nll, x0=np.array([1.0, 0.0], dtype=float), method="BFGS")
+    scale = float(np.clip(opt.x[0], 0.25, 3.0))
+    bias = float(np.clip(opt.x[1], -3.0, 3.0))
+    return (scale, bias)
+
+
+def _fit_compound_temperature_calibrator(train_rows: list[PitHazardRow]) -> float:
+    """Fit grouped out-of-fold scalar temperature strictly on dry pit training rows."""
+    dry_pits = _filter_dry_pit_rows(train_rows)
+    if len(dry_pits) < 30:
+        return 1.0
+    groups = np.array([r.race_label for r in dry_pits])
+    unique_races = np.unique(groups)
+    if unique_races.size < 3:
+        return 1.0
+
+    y_comp = np.array([_COMPOUND_TO_IDX[str(r.next_compound)] for r in dry_pits], dtype=int)
+    if np.unique(y_comp).size < 2:
+        return 1.0
+
+    x_comp = np.vstack([r.compound_x for r in dry_pits])
+    n_splits = min(5, int(unique_races.size))
+    gkf = GroupKFold(n_splits=n_splits)
+    oof_probs = np.empty((len(y_comp), len(DRY_COMPOUND_CLASSES)), dtype=float)
+    valid_mask = np.zeros(len(y_comp), dtype=bool)
+    comp_min_leaf = min(15, max(2, len(y_comp) // 10))
+
+    for tr_idx, va_idx in gkf.split(x_comp, y_comp, groups):
+        if np.unique(y_comp[tr_idx]).size < 2:
+            continue
+        fold_clf = HistGradientBoostingClassifier(
+            max_depth=3,
+            min_samples_leaf=comp_min_leaf,
+            learning_rate=0.04,
+            max_iter=100,
+            l2_regularization=4.0,
+            random_state=42,
+        )
+        fold_clf.fit(x_comp[tr_idx], y_comp[tr_idx])
+        raw_va = np.asarray(fold_clf.predict_proba(x_comp[va_idx]), dtype=float)
+        oof_probs[va_idx] = _align_compound_proba(raw_va, np.asarray(fold_clf.classes_, dtype=int))
+        valid_mask[va_idx] = True
+
+    if int(np.sum(valid_mask)) < 20:
+        return 1.0
+
+    y_oof = y_comp[valid_mask]
+    p_oof = oof_probs[valid_mask]
+
+    def _mc_nll(temp: float) -> float:
+        scaled = _apply_temperature_scaling(p_oof, temp)
+        ll_vec, _ = _multiclass_loss_vectors(y_oof, scaled)
+        return float(np.mean(ll_vec))
+
+    opt = minimize_scalar(_mc_nll, bounds=(0.5, 4.0), method="bounded")
+    return float(np.clip(float(opt.x), 0.5, 4.0))
+
+
 @dataclass(frozen=True)
 class PitPolicyBundle:
     """Unified pit-trigger hazard and conditional next-compound choice model bundle."""
@@ -662,12 +783,17 @@ class PitPolicyBundle:
     compound_model: HistGradientBoostingClassifier
     train_pit_rate: float
     train_compound_priors: dict[str, float]
+    pit_logit_scale: float = 1.0
+    pit_logit_bias: float = 0.0
+    compound_temperature: float = 1.0
 
     @classmethod
     def fit(cls, train_rows: list[PitHazardRow]) -> PitPolicyBundle:
-        """Fit pit-trigger hazard and conditional dry next-compound models on training rows."""
+        """Fit pit-trigger hazard, next-compound models, and grouped OOF calibrators."""
         pb0, pm1, pm2, pit_rate = _fit_pit_hazard_models(train_rows)
         cb0, cm1, comp_priors = _fit_compound_models(train_rows)
+        pit_scale, pit_bias = _fit_pit_platt_calibrator(train_rows)
+        comp_temp = _fit_compound_temperature_calibrator(train_rows)
         return cls(
             pit_baseline=pb0,
             pit_own_model=pm1,
@@ -676,6 +802,9 @@ class PitPolicyBundle:
             compound_model=cm1,
             train_pit_rate=pit_rate,
             train_compound_priors=comp_priors,
+            pit_logit_scale=pit_scale,
+            pit_logit_bias=pit_bias,
+            compound_temperature=comp_temp,
         )
 
     @classmethod
@@ -700,16 +829,26 @@ class PitPolicyBundle:
         enforce_two_compound_rule=True only when forcing a legal final dry stop.
         """
         x_full = features.to_full_array().reshape(1, -1)
-        pit_prob = float(np.clip(self.pit_model.predict_proba(x_full)[0, 1], 0.0, 1.0))
-
         x_comp = features.to_compound_array().reshape(1, -1)
-        raw_comp = np.asarray(self.compound_model.predict_proba(x_comp), dtype=float)
+        # Single-row HGBDT calls pay ~7ms OpenMP barrier spin-up unless limited to 1 thread.
+        with threadpool_limits(limits=1, user_api="openmp"):
+            raw_pit = np.asarray(self.pit_model.predict_proba(x_full)[:, 1], dtype=float)
+            raw_comp = np.asarray(self.compound_model.predict_proba(x_comp), dtype=float)
+
+        pit_prob = float(
+            np.clip(
+                _apply_platt_scaling(raw_pit, self.pit_logit_scale, self.pit_logit_bias)[0],
+                0.0,
+                1.0,
+            )
+        )
         aligned = _align_compound_proba(
             raw_comp,
             np.asarray(self.compound_model.classes_, dtype=int),
-        )[0]
+        )
+        calibrated = _apply_temperature_scaling(aligned, self.compound_temperature)[0]
         probs: dict[str, float] = {
-            comp: float(aligned[idx]) for idx, comp in enumerate(DRY_COMPOUND_CLASSES)
+            comp: float(calibrated[idx]) for idx, comp in enumerate(DRY_COMPOUND_CLASSES)
         }
         if enforce_two_compound_rule:
             probs = _apply_two_compound_rule(probs, features)
@@ -726,12 +865,15 @@ class PitPolicyBundle:
         return np.asarray(np.clip(probs, 0.0, 1.0), dtype=float)
 
     def predict_pit_proba_own(self, x_own: np.ndarray) -> np.ndarray:
-        probs = self.pit_own_model.predict_proba(x_own)[:, 1]
+        with threadpool_limits(limits=1, user_api="openmp"):
+            probs = self.pit_own_model.predict_proba(x_own)[:, 1]
         return np.asarray(np.clip(probs, 0.0, 1.0), dtype=float)
 
     def predict_pit_proba_full(self, x_full: np.ndarray) -> np.ndarray:
-        probs = self.pit_model.predict_proba(x_full)[:, 1]
-        return np.asarray(np.clip(probs, 0.0, 1.0), dtype=float)
+        with threadpool_limits(limits=1, user_api="openmp"):
+            raw_probs = np.asarray(self.pit_model.predict_proba(x_full)[:, 1], dtype=float)
+        calibrated = _apply_platt_scaling(raw_probs, self.pit_logit_scale, self.pit_logit_bias)
+        return np.asarray(np.clip(calibrated, 0.0, 1.0), dtype=float)
 
     def predict_compound_proba_baseline(self, x_comp: np.ndarray) -> np.ndarray:
         raw = np.asarray(
@@ -741,8 +883,10 @@ class PitPolicyBundle:
         return _align_compound_proba(raw, np.asarray(self.compound_baseline.classes_, dtype=int))
 
     def predict_compound_proba_ml(self, x_comp: np.ndarray) -> np.ndarray:
-        raw = np.asarray(self.compound_model.predict_proba(x_comp), dtype=float)
-        return _align_compound_proba(raw, np.asarray(self.compound_model.classes_, dtype=int))
+        with threadpool_limits(limits=1, user_api="openmp"):
+            raw = np.asarray(self.compound_model.predict_proba(x_comp), dtype=float)
+        aligned = _align_compound_proba(raw, np.asarray(self.compound_model.classes_, dtype=int))
+        return _apply_temperature_scaling(aligned, self.compound_temperature)
 
 
 def _score_binary(y: np.ndarray, p: np.ndarray) -> dict[str, float]:
@@ -900,6 +1044,7 @@ def run_pit_policy_spike(
     """Train pit-trigger models strictly on train_2024; evaluate on unseen 2025 & 2026."""
     tr_rows = build_pit_hazard_dataset(train_races, priors)
     pb0, pm1, pm2, train_pit_rate = _fit_pit_hazard_models(tr_rows)
+    pit_scale, pit_bias = _fit_pit_platt_calibrator(tr_rows)
 
     splits_out: dict[str, dict[str, object]] = {}
 
@@ -913,7 +1058,8 @@ def run_pit_policy_spike(
         p_base = np.full_like(y_te, train_pit_rate)
         p_pb0 = np.asarray(pb0.predict_proba(x_te_simple)[:, 1], dtype=float)
         p_pm1 = np.asarray(pm1.predict_proba(x_te_own)[:, 1], dtype=float)
-        p_pm2 = np.asarray(pm2.predict_proba(x_te_full)[:, 1], dtype=float)
+        p_pm2_raw = np.asarray(pm2.predict_proba(x_te_full)[:, 1], dtype=float)
+        p_pm2 = _apply_platt_scaling(p_pm2_raw, pit_scale, pit_bias)
 
         # Permutation importance on unseen split to audit which features genuinely drive PR-AUC.
         perm = permutation_importance(
@@ -945,6 +1091,8 @@ def run_pit_policy_spike(
     return {
         "n_train_car_laps": len(tr_rows),
         "train_pit_rate": train_pit_rate,
+        "pit_platt_scale": pit_scale,
+        "pit_platt_bias": pit_bias,
         "splits": splits_out,
     }
 
@@ -1020,5 +1168,6 @@ def evaluate_compound_choice_benchmark(
     return {
         "n_train_dry_pits": len(tr_dry_pits),
         "train_compound_priors": bundle.train_compound_priors,
+        "compound_temperature": bundle.compound_temperature,
         "splits": splits_out,
     }

@@ -620,3 +620,29 @@ def test_spike_and_compound_benchmark_run_on_synthetic_races() -> None:
     assert boot["logloss_ci95_lo"] <= boot["logloss_ci95_hi"]
     perm_list = holdout_comp["permutation_importance_logloss_increase"]
     assert len(perm_list) == len(COMPOUND_FEATURES)
+
+
+def test_grouped_oof_calibration_fits_on_multi_race_rows_and_preserves_bounds() -> None:
+    """Multi-race training fits Platt and temperature calibrators without violating bounds."""
+    base_rows = _build_training_rows_for_bundle(seed=17)
+    multi_race_rows = [
+        replace(r, race_label=f"2024_Circuit{idx % 5}") for idx, r in enumerate(base_rows)
+    ]
+    bundle = PitPolicyBundle.fit(multi_race_rows)
+
+    assert 0.25 <= bundle.pit_logit_scale <= 3.0
+    assert -3.0 <= bundle.pit_logit_bias <= 3.0
+    assert 0.5 <= bundle.compound_temperature <= 4.0
+
+    pred = bundle.predict(multi_race_rows[0].features)
+    assert 0.0 <= pred.pit_next_lap_prob <= 1.0
+    assert sum(pred.next_compound_probs.values()) == pytest.approx(1.0, abs=1e-9)
+
+    x_full = np.vstack([r.full_x for r in multi_race_rows[:20]])
+    batch_pit = bundle.predict_pit_proba_full(x_full)
+    assert batch_pit[0] == pytest.approx(pred.pit_next_lap_prob, abs=1e-9)
+
+    x_comp = np.vstack([r.compound_x for r in multi_race_rows[:20]])
+    batch_comp = bundle.predict_compound_proba_ml(x_comp)
+    assert batch_comp[0].sum() == pytest.approx(1.0, abs=1e-9)
+    assert batch_comp[0, 0] == pytest.approx(pred.next_compound_probs["SOFT"], abs=1e-9)
