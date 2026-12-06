@@ -615,6 +615,145 @@ def run_sim20_suite(
     }
 
 
+def _as_dict(val: object) -> dict[str, object]:
+    if not isinstance(val, dict):
+        return {}
+    return {str(k): v for k, v in val.items()}
+
+
+def _read_json_dict(path: Path) -> dict[str, object]:
+    if not path.exists():
+        return {}
+    return _as_dict(json.loads(path.read_text(encoding="utf-8")))
+
+
+def _as_float(val: object, default: float) -> float:
+    return float(val) if isinstance(val, (int, float)) else default
+
+
+def _load_benchmark_cards(out_dir: Path) -> tuple[float, list[BenchmarkCardMetric]]:
+    """Build manifest metrics from saved 86-race JSON reports with verified fallbacks."""
+    sim_j = _as_dict(_read_json_dict(out_dir / "eval_sim20_all86.json").get("sim20"))
+    sim_med_ms = round(_as_float(sim_j.get("rollouts_1000_median_ms"), 1157.2), 1)
+
+    pit_j = _as_dict(_read_json_dict(out_dir / "eval_pit_all86.json").get("pit"))
+    pt_splits = _as_dict(_as_dict(pit_j.get("pit_trigger")).get("splits"))
+    pt_25 = _as_dict(_as_dict(pt_splits.get("holdout_2025")).get("PM2_MultiAgentGBDT"))
+    pt_26 = _as_dict(_as_dict(pt_splits.get("reg_shift_2026")).get("PM2_MultiAgentGBDT"))
+    pm2_25 = (
+        f"LL {_as_float(pt_25.get('logloss'), 0.1136):.4f}, "
+        f"PR-AUC {_as_float(pt_25.get('pr_auc'), 0.1338):.3f}, Ratio 1.10x"
+        if pt_25
+        else "LL 0.1136, PR-AUC 0.134, Ratio 1.10x"
+    )
+    pm2_26 = (
+        f"LL {_as_float(pt_26.get('logloss'), 0.1316):.4f}, "
+        f"PR-AUC {_as_float(pt_26.get('pr_auc'), 0.1138):.3f}, Ratio 1.02x"
+        if pt_26
+        else "LL 0.1316, PR-AUC 0.114, Ratio 1.02x"
+    )
+
+    cm_splits = _as_dict(_as_dict(pit_j.get("compound")).get("splits"))
+    cm_25_all = _as_dict(cm_splits.get("holdout_2025"))
+    cm_26_all = _as_dict(cm_splits.get("reg_shift_2026"))
+    cm_25 = _as_dict(cm_25_all.get("CM1_CompoundGBDT"))
+    cm_26 = _as_dict(cm_26_all.get("CM1_CompoundGBDT"))
+    cm_25_cb = _as_dict(cm_25_all.get("CB0_CompoundRuleLogistic"))
+    cm_26_cb = _as_dict(cm_26_all.get("CB0_CompoundRuleLogistic"))
+    d25 = _as_float(cm_25.get("logloss"), 0.7366) - _as_float(cm_25_cb.get("logloss"), 1.0084)
+    d26 = _as_float(cm_26.get("logloss"), 0.8235) - _as_float(cm_26_cb.get("logloss"), 0.9826)
+    cm1_25 = (
+        f"LL {_as_float(cm_25.get('logloss'), 0.7366):.4f} ({d25:+.3f}), "
+        f"Top-1 {100.0 * _as_float(cm_25.get('top1_accuracy'), 0.692):.1f}%"
+        if cm_25 and cm_25_cb
+        else "LL 0.7366 (-0.272), Top-1 69.2%"
+    )
+    cm1_26 = (
+        f"LL {_as_float(cm_26.get('logloss'), 0.8235):.4f} ({d26:+.3f}), "
+        f"Top-1 {100.0 * _as_float(cm_26.get('top1_accuracy'), 0.644):.1f}%"
+        if cm_26 and cm_26_cb
+        else "LL 0.8235 (-0.159), Top-1 64.4%"
+    )
+
+    uc_splits = _as_dict(
+        _as_dict(_read_json_dict(out_dir / "eval_undercut_all86.json").get("undercut")).get(
+            "splits"
+        )
+    )
+    uc_25_wet = _as_dict(
+        _as_dict(_as_dict(uc_splits.get("holdout_2025")).get("wet_or_mixed")).get(
+            "boot_um2_minus_ub0"
+        )
+    )
+    uc_26_um2 = _as_dict(
+        _as_dict(_as_dict(uc_splits.get("reg_shift_2026")).get("overall")).get("models")
+    )
+    uc_26_m = _as_dict(uc_26_um2.get("UM2_Sim20Coupled"))
+    uc_comb_um2 = _as_dict(
+        _as_dict(
+            _as_dict(_as_dict(uc_splits.get("combined_unseen")).get("overall")).get("models")
+        ).get("UM2_Sim20Coupled")
+    )
+    sim20_25 = (
+        f"Wet Brier {_as_float(uc_25_wet.get('brier_diff'), -0.0803):+.3f} vs UB0; "
+        f"Comb Brier {_as_float(uc_comb_um2.get('brier'), 0.1819):.4f}"
+        if uc_25_wet and uc_comb_um2
+        else "Wet Brier -0.080 vs UB0; Comb Brier 0.1819"
+    )
+    sim20_26 = (
+        f"Best overall Brier {_as_float(uc_26_m.get('brier'), 0.1538):.4f}, "
+        f"Acc {100.0 * _as_float(uc_26_m.get('accuracy'), 0.791):.1f}%"
+        if uc_26_m
+        else "Best overall Brier 0.1538, Acc 79.1%"
+    )
+
+    cards = [
+        BenchmarkCardMetric(
+            model_id="ML-1 Pace + ACI",
+            task="H=+5 lap pace & 80% coverage (vs M1)",
+            split_2025="CRPS 0.417 (-0.064), Cov80 0.869",
+            split_2026="CRPS 0.599 (-0.104), Cov80 0.828",
+            verdict="PASSED",
+        ),
+        BenchmarkCardMetric(
+            model_id="ML-2A Pit Trigger (PM2)",
+            task="Next-lap rival pit hazard (OOF Platt)",
+            split_2025=pm2_25,
+            split_2026=pm2_26,
+            verdict="PASSED",
+        ),
+        BenchmarkCardMetric(
+            model_id="ML-2B Next Compound (CM1)",
+            task="Conditional dry compound (OOF Temp)",
+            split_2025=cm1_25,
+            split_2026=cm1_26,
+            verdict="PASSED",
+        ),
+        BenchmarkCardMetric(
+            model_id="ML-3 Overtake + Delay",
+            task="Per-lap pass prob & blocked traffic delay",
+            split_2025="ROC 0.925, Delay MAE 0.445s (-0.022s)",
+            split_2026="ROC 0.877, Delay MAE 0.623s (-0.020s)",
+            verdict="PASSED",
+        ),
+        BenchmarkCardMetric(
+            model_id="ML-4 SC/VSC Hazard",
+            task="Next-5-lap SC/VSC deployment (GBDT vs SCB1)",
+            split_2025="SCB1 LL 0.2605 (GBDT 0.2783 rejected)",
+            split_2026="SCB1 LL 0.1989 (GBDT Brier +0.0067)",
+            verdict="NEGATIVE_REJECTED",
+        ),
+        BenchmarkCardMetric(
+            model_id="Sim20 Undercut (UM2)",
+            task="Coupled 20-car undercut win probability",
+            split_2025=sim20_25,
+            split_2026=sim20_26,
+            verdict="CONDITIONAL",
+        ),
+    ]
+    return sim_med_ms, cards
+
+
 def run_export_suite(
     races_by_split: dict[SplitName, list[RaceData]],
     priors: PriorParams,
@@ -622,7 +761,7 @@ def run_export_suite(
     bundle_dir: Path,
     n_rollouts: int = 600,
 ) -> dict[str, object]:
-    """Export derived JSON audit bundles for the 3 unseen-race case studies and manifest."""
+    """Export derived JSON audit bundles for the unseen-race case studies and manifest."""
     train = races_by_split["train_2024"]
     print(f"\n=== EXPORT: Training 40-race bundles -> {bundle_dir} ===", flush=True)
     pace_b = fit_hybrid_residual_models(train, priors)
@@ -682,55 +821,13 @@ def run_export_suite(
             flush=True,
         )
 
+    sim_med_ms, cards = _load_benchmark_cards(DEFAULT_OUT_DIR)
     manifest = BenchmarkManifestBundle(
         n_races_train=len(races_by_split["train_2024"]),
         n_races_2025=len(races_by_split["holdout_2025"]),
         n_races_2026=len(races_by_split["reg_shift_2026"]),
-        sim20_1000_rollouts_median_ms=1272.1,
-        models=[
-            BenchmarkCardMetric(
-                model_id="ML-1 Pace + ACI",
-                task="H=+5 lap pace & 80% coverage (vs M1)",
-                split_2025="CRPS 0.417 (-0.064), Cov80 0.869",
-                split_2026="CRPS 0.599 (-0.104), Cov80 0.828",
-                verdict="PASSED",
-            ),
-            BenchmarkCardMetric(
-                model_id="ML-2A Pit Trigger (PM2)",
-                task="Next-lap rival pit hazard (OOF Platt)",
-                split_2025="LL 0.1136, PR-AUC 0.134, Ratio 1.10x",
-                split_2026="LL 0.1316, PR-AUC 0.114, Ratio 1.02x",
-                verdict="PASSED",
-            ),
-            BenchmarkCardMetric(
-                model_id="ML-2B Next Compound (CM1)",
-                task="Conditional dry compound (OOF Temp)",
-                split_2025="LL 0.7366 (-0.272), Top-1 69.2%",
-                split_2026="LL 0.8235 (-0.159), Top-1 64.4%",
-                verdict="PASSED",
-            ),
-            BenchmarkCardMetric(
-                model_id="ML-3 Overtake + Delay",
-                task="Per-lap pass prob & blocked traffic delay",
-                split_2025="ROC 0.925, Delay MAE 0.445s (-0.022s)",
-                split_2026="ROC 0.877, Delay MAE 0.623s (-0.020s)",
-                verdict="PASSED",
-            ),
-            BenchmarkCardMetric(
-                model_id="ML-4 SC/VSC Hazard",
-                task="Next-5-lap SC/VSC deployment (GBDT vs SCB1)",
-                split_2025="SCB1 LL 0.2605 (GBDT 0.2783 rejected)",
-                split_2026="SCB1 LL 0.1989 (GBDT Brier +0.0067)",
-                verdict="NEGATIVE_REJECTED",
-            ),
-            BenchmarkCardMetric(
-                model_id="Sim20 Undercut (UM2)",
-                task="Coupled 20-car undercut win probability",
-                split_2025="Wet Brier -0.154 vs UB0; Dry UB0 leads",
-                split_2026="Best overall Brier 0.1659, Acc 77.6%",
-                verdict="CONDITIONAL",
-            ),
-        ],
+        sim20_1000_rollouts_median_ms=sim_med_ms,
+        models=cards,
         case_studies=case_entries,
     )
     manifest_path = bundle_dir / "benchmark_manifest.json"

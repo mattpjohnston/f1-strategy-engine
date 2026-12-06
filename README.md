@@ -10,13 +10,13 @@ The `f1strat` library keeps a strictly acyclic, one-level domain package layout 
 - `src/f1strat/core/` holds 100% I/O-agnostic contracts: `types.py` (domain records), `events.py` (`RaceEvent` union), `penalties.py` (causal time, stop/go, and drive-through penalty tracker), and `snapshot.py` (versioned Pydantic `RaceSnapshot` and pit-corrected virtual positions).
 - `src/f1strat/ingest/` holds external OpenF1 boundaries: `manifest.py` (split manifest and local cache discovery), `schemas.py` (Pydantic v2 JSON validators that drop future `lap_end`), `fetch.py` (polite idempotent `httpx` snapshot fetcher), `loader.py` (`load_race` and `build_event_stream`), and `practice.py` (causal FP2/FP1 weekend prior bridge).
 - `src/f1strat/models/` holds strictly causal physics and ML models: `pace_bayes.py` (`B0`, `B1`, team-clustered `M1-v2`), `pace_hybrid.py` (residual GBDT and delayed-feedback Online ACI), `pit_policy.py` (OOF-calibrated multi-agent pit-trigger hazard and dry next-compound policy), `overtake.py` (overtaking probability and blocked-lap traffic delay), and `sc_hazard.py` (dynamic SC/VSC hazard benchmark and regularized baseline).
-- `src/f1strat/sim/` holds counterfactual strategy tools: `sim20.py` (vectorized coupled 20-car Monte Carlo simulator with CRN pit-window regret curves and sensitivity decomposition), `undercut.py` (causal undercut extraction and full-archive `UB0`/`UM1`/`UM2` settlement), and `replay.py` (causal pivot-lap pit-window sweep).
+- `src/f1strat/sim/` holds counterfactual strategy tools: `grid.py` (causal grid snapshot builder and Pydantic rollout contracts), `sim20.py` (vectorized coupled 20-car Monte Carlo simulator with CRN pit-window regret curves and sensitivity decomposition), `undercut.py` (causal undercut extraction and full-archive `UB0`/`UM1`/`UM2` settlement), and `replay.py` (causal pivot-lap pit-window sweep).
 - `src/f1strat/eval/` holds the unified offline benchmark CLI (`python -m f1strat.eval`) and derived static replay bundle exporter (`export.py`).
-- `web/` holds the zero-dependency static editorial Replay Inspector UI (light/dark paper-ink styling, causal lap scrubber, hard epistemic wall separating ex-ante scored outputs from simulated counterfactual regret curves, and sensitivity controls).
+- `web/` holds the zero-dependency static F1 Pit-Wall Replay Inspector UI (interactive 3D perspective animated circuit stage, constructor stripes, Pirelli compound badges, causal stint strategy strip, causal lap scrubber, hard epistemic wall separating ex-ante scored outputs from simulated counterfactual regret curves, and sensitivity controls).
 
 ## Measured 86-race out-of-sample benchmark
 
-Models fit strictly on 40 cached 2023 to 2024 training races and evaluate out of sample on 24 unseen 2025 races and 22 unseen 2026 regulation-shift races. Full 20-car coupled ML rollouts (`1,000` rollouts across 46 laps on Bahrain 2025) run in `1,272 ms` median on CPU.
+Models fit strictly on 40 cached 2023 to 2024 training races and evaluate out of sample on 24 unseen 2025 races and 22 unseen 2026 regulation-shift races. Full 20-car coupled ML rollouts (`1,000` rollouts across 46 laps on Bahrain 2025) run in `1,157 ms` median on CPU.
 
 | Component | Task | Unseen 2025 (24 races) | Reg-shift 2026 (22 races) | Verdict |
 | --- | --- | --- | --- | --- |
@@ -25,7 +25,7 @@ Models fit strictly on 40 cached 2023 to 2024 training races and evaluate out of
 | `ML-2B` Next Compound (`CM1`) | Conditional dry compound (OOF Temp) | LL `0.7366` (`-0.272`), Top-1 `69.2%` | LL `0.8235` (`-0.159`), Top-1 `64.4%` | Passed |
 | `ML-3` Overtake + Delay | Per-lap pass prob and blocked traffic delay | ROC `0.925`, Delay MAE `0.445s` (`-0.022s`) | ROC `0.877`, Delay MAE `0.623s` (`-0.020s`) | Passed |
 | `ML-4` SC/VSC Hazard | Next-5-lap SC/VSC deployment (`GBDT` vs `SCB1`) | `SCB1` LL `0.2605` (`GBDT` `0.2783` rejected) | `SCB1` LL `0.1989` (`GBDT` Brier `+0.0067`) | Negative / rejected |
-| `Sim20` Undercut (`UM2`) | Coupled 20-car undercut win probability | Wet Brier `-0.154` vs `UB0`; dry `UB0` leads | Best overall Brier `0.1659`, Acc `77.6%` | Conditional |
+| `Sim20` Undercut (`UM2`) | Coupled 20-car undercut win probability | Wet Brier `-0.080` vs `UB0`; Comb Brier `0.1819` | Best overall Brier `0.1538`, Acc `79.1%` | Conditional |
 
 ## Reproduce locally
 

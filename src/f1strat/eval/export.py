@@ -96,6 +96,18 @@ DEFAULT_CASE_STUDIES: tuple[CaseStudySpec, ...] = (
         next_compound="HARD",
         candidate_pit_laps=(12, 13, 14, 15, 16, 17, 18),
     ),
+    CaseStudySpec(
+        slug="2026_mexico_city",
+        title="2026 Mexico City GP (Autodromo Hermanos Rodriguez)",
+        subtitle="High-Altitude Red Bull vs Ferrari Strategy, Late Safety Cars & 0.77s Finish",
+        narrative_tag="SAFETY_CAR_THRILLER",
+        session_key=11404,
+        target_driver_number=3,
+        decision_lap=24,
+        actual_pit_lap=27,
+        next_compound="SOFT",
+        candidate_pit_laps=(25, 26, 27, 28, 29, 30),
+    ),
 )
 
 
