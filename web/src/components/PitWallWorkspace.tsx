@@ -47,7 +47,7 @@ const INQUIRY_PROMPTS: readonly InquiryPrompt[] = [
     id: "silverstone-crossover",
     label: "Test Norris L44 crossover",
     question:
-      "Inspect why Lando Norris holds virtual P1 at Lap 39 despite Piastri's road lead (+10s penalty), then sweep Lap 40 to Lap 46 in Rust/WASM.",
+      "Inspect why Lando Norris holds virtual P1 at Lap 39 despite Piastri's road lead (+10s penalty), then sweep Lap 40 to Lap 46 in the simulator.",
     slug: "2025_silverstone",
     targetLap: 39,
     cam: "chase",
@@ -67,13 +67,42 @@ const INQUIRY_PROMPTS: readonly InquiryPrompt[] = [
     id: "honest-rejections",
     label: "Audit 2026 rejected gates",
     question:
-      "See how Hybrid ML-1 adapts cold on unseen Madring while DM1 and ML-4 remain flagged NEGATIVE_REJECTED in the 86-race benchmark ledger.",
+      "See how the hybrid pace model adapts cold on unseen Madring while overfit incident trees stay rejected out of sample.",
     slug: "2026_madring",
     targetLap: 11,
     cam: "3d",
     deckTab: "evidence",
   },
 ];
+
+const MODEL_LABELS: Record<string, string> = {
+  "ML-1 Pace + ACI": "Hybrid Pace Forecaster",
+  "ML-2A Pit Trigger (PM2)": "Pit-Stop Probability",
+  "ML-2B Next Compound (CM1)": "Next Tyre Compound",
+  "ML-3A Overtake Prob (OM1)": "Overtake Likelihood",
+  "ML-3B Traffic Delay (DM1 vs DB0)": "Blocked Traffic Delay",
+  "ML-4 SC/VSC Hazard": "Safety Car Hazard",
+  "Sim20 Undercut (UM2)": "20-Car Undercut Strategy",
+};
+
+function cleanBenchmarkText(raw: string): string {
+  return raw
+    .replaceAll("(vs M1)", "(vs Kalman filter)")
+    .replaceAll("(OOF Platt)", "(Calibrated odds)")
+    .replaceAll("(OOF Temp)", "(Temperature calibrated)")
+    .replaceAll("(DB0 linear promoted)", "(Linear baseline kept)")
+    .replaceAll("(GBDT vs SCB1)", "(Tree vs hazard prior)")
+    .replaceAll("DB0", "Linear")
+    .replaceAll("DM1", "Tree")
+    .replaceAll("SCB1", "Prior")
+    .replaceAll("UB0", "Baseline");
+}
+
+const VERDICT_LABELS: Record<string, string> = {
+  PASSED: "Promoted",
+  NEGATIVE_REJECTED: "Rejected out of sample",
+  CONDITIONAL: "Baseline kept",
+};
 
 const s = stylex.create({
   page: {
@@ -684,7 +713,7 @@ export function PitWallWorkspace() {
                 {...stylex.attrs(s.underlineTab, deckTab() === "simulator" && s.underlineTabActive)}
                 onClick={() => setDeckTab("simulator")}
               >
-                Live Rust/WASM Simulator
+                Live Race Simulator
               </button>
               <button
                 type="button"
@@ -916,12 +945,16 @@ export function PitWallWorkspace() {
                       <For each={m().models}>
                         {(row) => (
                           <tr>
-                            <td {...stylex.attrs(s.tdMono)}>
-                              <strong>{row.model_id}</strong>
+                            <td {...stylex.attrs(s.td)}>
+                              <strong>{MODEL_LABELS[row.model_id] ?? row.model_id}</strong>
                             </td>
-                            <td {...stylex.attrs(s.td)}>{row.task}</td>
-                            <td {...stylex.attrs(s.tdMono)}>{row.split_2025}</td>
-                            <td {...stylex.attrs(s.tdMono)}>{row.split_2026}</td>
+                            <td {...stylex.attrs(s.td)}>{cleanBenchmarkText(row.task)}</td>
+                            <td {...stylex.attrs(s.tdMono)}>
+                              {cleanBenchmarkText(row.split_2025)}
+                            </td>
+                            <td {...stylex.attrs(s.tdMono)}>
+                              {cleanBenchmarkText(row.split_2026)}
+                            </td>
                             <td {...stylex.attrs(s.td)}>
                               <span
                                 {...stylex.attrs(
@@ -931,7 +964,7 @@ export function PitWallWorkspace() {
                                   row.verdict === "CONDITIONAL" && s.verdictCond,
                                 )}
                               >
-                                {row.verdict}
+                                {VERDICT_LABELS[row.verdict] ?? row.verdict}
                               </span>
                             </td>
                           </tr>

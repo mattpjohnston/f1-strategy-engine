@@ -12,7 +12,7 @@ export const Route = createRootRoute({
       {
         name: "description",
         content:
-          "Interactive F1 race strategy, Data Science, Machine Learning, and causal MLOps studio evaluated on 86 Grand Prix.",
+          "Interactive Formula 1 Applied Data Science and Machine Learning studio built on real Grand Prix telemetry.",
       },
       { title: "Apex Wall | F1 Strategy, Data Science and Machine Learning Lab" },
     ],

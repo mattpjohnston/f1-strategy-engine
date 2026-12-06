@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
+from pathlib import Path
 
 from f1strat.core.types import LapRecord, PitStopRecord, RaceData, RaceSpec
 from f1strat.eval.export import (
@@ -217,3 +219,24 @@ def test_export_case_study_bundle_validates_and_roundtrips_json() -> None:
         ],
     )
     assert BenchmarkManifestBundle.model_validate_json(manifest.model_dump_json()) == manifest
+
+
+def test_unit1_signals_noise_bundle_contract() -> None:
+    """Exported Unit 1 telemetry bundle contains real 57-lap Bahrain stats across 4 drivers."""
+    repo_root = Path(__file__).resolve().parents[1]
+    bundle_path = repo_root / "web" / "public" / "bundles" / "unit1_signals_noise.json"
+    assert bundle_path.exists(), f"Missing Unit 1 bundle at {bundle_path}"
+
+    payload = json.loads(bundle_path.read_text(encoding="utf-8"))
+    assert payload["total_laps"] == 57
+    assert payload["fuel_effect_s_per_lap"] == 0.06
+    drivers = payload["drivers"]
+    assert [d["driver_code"] for d in drivers] == ["PIA", "NOR", "RUS", "LEC"]
+
+    pia_laps = drivers[0]["laps"]
+    assert len(pia_laps) == 57
+    assert any(lap["is_sc_lap"] for lap in pia_laps)
+    assert any(lap["is_pit_lap"] for lap in pia_laps)
+    assert pia_laps[0]["is_lap1"] is True
+    assert pia_laps[0]["fuel_correction_s"] < pia_laps[-1]["fuel_correction_s"]
+    assert pia_laps[-1]["fuel_correction_s"] == 0.0

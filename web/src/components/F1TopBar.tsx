@@ -11,8 +11,8 @@ export interface F1TopBarProps {
 }
 
 const ROUTE_SUBTITLES: Record<F1TopBarProps["activeRoute"], string> = {
-  home: "Platform Guide",
-  lab1: "Lab 1 Pit Strategy",
+  home: "Curriculum Guide",
+  lab1: "Unit 1 Signals, Noise & Outliers",
   pitwall: "Grand Prix Pit Wall",
 };
 
@@ -123,11 +123,11 @@ export function F1TopBar(props: F1TopBarProps) {
             </Link>
             <Link
               id="nav-lab1"
-              to="/labs/pit-strategy"
+              to="/labs/signals-and-noise"
               aria-current={props.activeRoute === "lab1" ? "page" : undefined}
               {...stylex.attrs(s.navLink, props.activeRoute === "lab1" && s.navLinkActive)}
             >
-              Lab 1 Strategy
+              Unit 1 Signals
             </Link>
             <Link
               id="nav-pitwall"

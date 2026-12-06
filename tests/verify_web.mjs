@@ -1,4 +1,4 @@
-/* End-to-end Playwright browser regression test for the 3-route TanStack Start + Solid 2.0 + StyleX + WebGPU + Rust/WASM UI. */
+/* End-to-end Playwright browser regression test for f1-strategy-lab. */
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -12,6 +12,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
 const WEB_DIR = path.join(REPO_ROOT, "web");
 const require = createRequire(import.meta.url);
+
+const LEAK_RE =
+  /\b(Rust|WASM|WebAssembly|WebGPU|WebGL|Three\.js|Float64|pytest|Databricks|MLflow|Socratic Packet|ML-1|PM2|CM1|OM1|DM1|DB0|SCB1|Sim20|strictly causal|sibling repo)\b/i;
 
 function loadPlaywright() {
   const candidates = [process.env.PLAYWRIGHT_CORE_PATH, "playwright", "playwright-core"].filter(
@@ -48,6 +51,11 @@ if (!fs.existsSync(path.join(WEB_DIR, "public", "bundles", "benchmark_manifest.j
     "Missing web/public/bundles/benchmark_manifest.json. Run `PYTHONPATH=src uv run python -m f1strat.eval export --all-cached --bundle-dir web/public/bundles` first."
   );
 }
+if (!fs.existsSync(path.join(WEB_DIR, "public", "bundles", "unit1_signals_noise.json"))) {
+  throw new Error(
+    "Missing web/public/bundles/unit1_signals_noise.json. Run `PYTHONPATH=src uv run python scripts/export_unit1_telemetry.py` first."
+  );
+}
 if (!fs.existsSync(path.join(WEB_DIR, "dist", "client"))) {
   throw new Error("Missing web/dist/client. Run `cd web && pnpm build` first.");
 }
@@ -75,6 +83,14 @@ async function waitForHttp(url, timeoutMs = 15000) {
     await new Promise((r) => setTimeout(r, 150));
   }
   throw new Error(`Timed out waiting for ${url}`);
+}
+
+async function assertZeroLeaks(page, label) {
+  const text = await page.evaluate(() => document.body.innerText);
+  const match = text.match(LEAK_RE);
+  if (match) {
+    throw new Error(`Implementation/jargon leak "${match[0]}" found on ${label}`);
+  }
 }
 
 const { chromium } = loadPlaywright();
@@ -105,18 +121,19 @@ try {
   page.on("requestfailed", (req) =>
     failedRequests.push(`${req.url()} (${req.failure()?.errorText})`)
   );
+  page.on("response", (res) => {
+    if (res.status() >= 400) {
+      failedRequests.push(`${res.url()} (HTTP ${res.status()})`);
+    }
+  });
 
-  // 1. Platform Guide (/): orient new learner & verify track selection + live 3D canvas
+  // 1. Platform Guide (/): verify 3D stage readiness, track selector, zero leaks, mobile width
   await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "networkidle" });
   await page.waitForSelector("h1");
-  await page.waitForSelector("#renderer-badge", { timeout: 10000 });
-  await page.waitForFunction(
-    () => !document.getElementById("renderer-badge")?.textContent?.includes("Initializing"),
-    { timeout: 10000 }
-  );
-  await page.getByRole("button", { name: /F1 Race Strategy/i }).click();
+  await page.waitForSelector('[data-stage-ready="true"]', { timeout: 15000 });
+  await page.getByRole("button", { name: /Race Strategy & Undercuts/i }).click();
+  await assertZeroLeaks(page, "/");
 
-  // Mobile 390px overflow check on Guide
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(180);
   const mobileOverflow = await page.evaluate(() => ({
@@ -125,33 +142,37 @@ try {
   }));
   await page.setViewportSize({ width: 1440, height: 900 });
 
-  // 2. Navigate to Lab 1 (/labs/pit-strategy): glossary popover, Engineer toggle, blind prediction + Rust/WASM verification
+  // 2. Unit 1 (/labs/signals-and-noise): 5 chapters, popover, outlier filtering, dirty air, fuel toggle
   await page.click("#nav-lab1");
-  await page.waitForSelector("#learn-chapters", { timeout: 10000 });
-  const learnCount = await page.locator("#learn-chapters > section[data-learn-chapter]").count();
+  await page.waitForSelector("#btn-predict-big", { timeout: 10000 });
+  await page.waitForSelector('[data-stage-ready="true"]', { timeout: 15000 });
+  await assertZeroLeaks(page, "/labs/signals-and-noise (initial)");
 
-  await page.click('button[popovertarget="pop-causal"]');
+  await page.click('button[popovertarget="gloss-median"]');
   const popOpen = await page.evaluate(
-    () => document.getElementById("pop-causal")?.matches(":popover-open") || false
+    () => document.getElementById("gloss-median")?.matches(":popover-open") || false
   );
   await page.keyboard.press("Escape");
 
-  await page.getByRole("button", { name: "Engineer", exact: true }).click();
-  await page.getByRole("button", { name: "Plain English", exact: true }).click();
+  await page.click("#depth-engineer");
+  await page.click("#depth-plain");
 
-  await page.locator("#pit-wall-scenarios button").nth(4).click();
-  await page.waitForSelector("#pf-verdict-box", { timeout: 6000 });
-  await page.waitForSelector("#btn-verify-learn-wasm", { timeout: 8000 });
-  await page.click("#btn-verify-learn-wasm");
-  await page.waitForSelector("#learn-wasm-results", { timeout: 10000 });
+  await page.click("#btn-predict-big");
+  await page.waitForSelector('svg[aria-label="Piastri 57 laps"]', { timeout: 6000 });
 
-  // 3. Navigate to Pit Wall (/pit-wall): 4 GP tabs, 3 deck tabs, WASM sweep, theme reload persistence
+  await page.click("#chk-lap1");
+  await page.click("#chk-pit");
+  await page.click("#chk-sc");
+  const keptText = await page.textContent("#kept-laps-val");
+
+  await page.click("#btn-fuel-toggle");
+  await assertZeroLeaks(page, "/labs/signals-and-noise (interactive)");
+
+  // 3. Pit Wall (/pit-wall): 4 GP tabs, 3 deck tabs, live simulator sweep, benchmark rows, theme reload
   await page.click("#nav-pitwall");
   await page.waitForSelector("#timing-body tr", { timeout: 10000 });
-  await page.waitForFunction(
-    () => !document.getElementById("renderer-badge")?.textContent?.includes("Initializing"),
-    { timeout: 10000 }
-  );
+  await page.waitForSelector('[data-stage-ready="true"]', { timeout: 15000 });
+  await assertZeroLeaks(page, "/pit-wall (timing)");
 
   const tabsCount = await page.locator("#case-tablist button[role='tab']").count();
   const broadcastRows = await page.locator("#timing-body tr").count();
@@ -159,28 +180,28 @@ try {
   const engineerRows = await page.locator("#timing-body tr").count();
   await page.click("#view-broadcast");
 
-  // Jump to story beat 2 (L14 Chase camera)
   await page.locator("#story-steps button").nth(1).click();
   await page.waitForTimeout(220);
   const lapText = await page.textContent("#lap-readout");
 
-  // Simulator tab -> live WASM sweep
+  // Simulator tab -> live 20-car Monte Carlo sweep
   await page.click("#tab-simulator");
   await page.waitForSelector("#btn-run-wasm", { timeout: 8000 });
+  await assertZeroLeaks(page, "/pit-wall (simulator pre-run)");
   await page.click("#btn-run-wasm");
-  await page.waitForSelector("#wasm-results", { timeout: 10000 });
-  const wasmLatency = await page.textContent("#wasm-latency");
+  await page.waitForSelector("#wasm-results", { timeout: 12000 });
+  const simLatency = await page.textContent("#wasm-latency");
+  await assertZeroLeaks(page, "/pit-wall (simulator post-run)");
 
   // Evidence tab -> benchmark manifest table
   await page.click("#tab-evidence");
   await page.waitForSelector("#benchmark-body tr", { timeout: 8000 });
   const benchmarkRows = await page.locator("#benchmark-body tr").count();
+  await assertZeroLeaks(page, "/pit-wall (evidence)");
 
-  // Check Silverstone tab switches cleanly
   await page.locator("#case-tablist button[role='tab']").nth(1).click();
   await page.waitForTimeout(300);
 
-  // Check theme toggle persistence across reload
   const themeBtn = page.locator("#theme-toggle");
   const initialThemeLabel = await themeBtn.innerText();
   const targetScheme = initialThemeLabel.includes("Dark Slate") ? "dark" : "light";
@@ -200,13 +221,15 @@ try {
   if (pageErrors.length) failures.push(`pageErrors: ${pageErrors.join("; ")}`);
   if (failedRequests.length) failures.push(`failedRequests: ${failedRequests.join("; ")}`);
   if (tabsCount !== 4) failures.push(`expected 4 GP tabs, got ${tabsCount}`);
-  if (learnCount !== 5) failures.push(`expected 5 Lab 1 chapters, got ${learnCount}`);
-  if (!popOpen) failures.push("native popover did not open on /labs/pit-strategy");
+  if (!popOpen) failures.push("native popover did not open on /labs/signals-and-noise");
+  if (!keptText || keptText.includes("57 / 57")) {
+    failures.push(`outlier filters did not reduce kept laps: ${keptText}`);
+  }
   if (broadcastRows > 12) failures.push(`expected <=12 broadcast rows, got ${broadcastRows}`);
   if (engineerRows < 18) failures.push(`expected >=18 engineer rows, got ${engineerRows}`);
   if (!lapText?.includes("Lap 14")) failures.push(`expected Lap 14 on story step 2, got ${lapText}`);
-  if (!wasmLatency || !/\d+(\.\d+)?\s*ms/.test(wasmLatency)) {
-    failures.push(`WASM sandbox missing ms latency: ${wasmLatency}`);
+  if (!simLatency || !/\d+\s*ms/.test(simLatency)) {
+    failures.push(`simulator badge missing ms latency: ${simLatency}`);
   }
   if (benchmarkRows !== 7) failures.push(`expected 7 benchmark rows, got ${benchmarkRows}`);
   if (reloadedScheme !== targetScheme) {
@@ -221,14 +244,15 @@ try {
       {
         ok: failures.length === 0,
         tabsCount,
-        learnCount,
         popOpen,
+        keptText: keptText?.trim(),
         broadcastRows,
         engineerRows,
         benchmarkRows,
-        wasmLatency: wasmLatency?.trim(),
+        simLatency: simLatency?.trim(),
         reloadedScheme,
         mobileOverflow,
+        zeroLeaksVerified: true,
       },
       null,
       2

@@ -75,42 +75,22 @@ const styles = stylex.create({
     display: "block",
     pointerEvents: "none",
   },
-  badge: {
-    position: "absolute",
-    top: "12px",
-    right: "12px",
-    padding: "4px 10px",
-    borderRadius: "999px",
-    fontFamily: "var(--font-mono)",
-    fontSize: "11px",
-    fontWeight: 600,
-    color: tokens.accentCyan,
-    backgroundColor: "rgba(12, 16, 22, 0.84)",
-    borderWidth: "1px",
-    borderStyle: "solid",
-    borderColor: tokens.borderStrong,
-    pointerEvents: "none",
-    zIndex: 3,
-  },
-  badgeLight: {
-    backgroundColor: "rgba(255, 255, 255, 0.90)",
-  },
   zoomRow: {
     position: "absolute",
-    top: "10px",
-    right: "112px",
+    top: "12px",
+    right: "14px",
     display: "flex",
-    gap: "4px",
+    gap: "5px",
     zIndex: 3,
   },
   zoomBtn: {
-    width: "26px",
-    height: "24px",
+    width: "28px",
+    height: "26px",
     borderRadius: "6px",
     borderWidth: "1px",
     borderStyle: "solid",
     borderColor: "rgba(255,255,255,0.22)",
-    backgroundColor: "rgba(10, 14, 22, 0.82)",
+    backgroundColor: "rgba(12, 16, 22, 0.78)",
     color: "#f3f6fb",
     fontSize: "14px",
     fontWeight: 700,
@@ -125,10 +105,10 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
   let glCanvasRef: HTMLCanvasElement | undefined = undefined;
   let hudCanvasRef: HTMLCanvasElement | undefined = undefined;
 
-  const [rendererLabel, setRendererLabel] = createSignal("Initializing GPU...");
+  const [stageReady, setStageReady] = createSignal(false);
   let zoomLevel = 1.0;
   let yawOffset = -0.58;
-  let pitchAngle = 0.72;
+  let pitchAngle = 0.28;
   let forceRenderFn: (() => void) | null = null;
 
   onSettled(() => {
@@ -175,7 +155,7 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
         zoomLevel = 1.38;
       } else {
         yawOffset = -0.58;
-        pitchAngle = 0.72;
+        pitchAngle = 0.28;
         zoomLevel = 1.0;
       }
     };
@@ -186,7 +166,7 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
     let draw2DFallback: (() => void) | null = null;
 
     const setupFallback2D = () => {
-      setRendererLabel("2D Fallback");
+      setStageReady(true);
       const ctx = hudCanvas.getContext("2d");
       if (!ctx) return;
 
@@ -204,15 +184,14 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
         const w = rect.width;
         const h = rect.height;
         ctx.clearRect(0, 0, w, h);
-        ctx.fillStyle = latest.isLight ? "#eef2f8" : "#070a10";
+        ctx.fillStyle = latest.isLight ? "#eae6dc" : "#0c1016";
         ctx.fillRect(0, 0, w, h);
 
         const prof = getTrackProfile(latest.slug);
-        const project = (pt: { x: number; y: number; z: number }) => {
-          const sx = w * 0.5 + pt.x * w * 0.38 * zoomLevel;
-          const sy = h * 0.52 - pt.y * h * 0.36 * zoomLevel - pt.z * 26;
-          return { x: sx, y: sy };
-        };
+        const project = (pt: { x: number; y: number; z: number }) => ({
+          x: w * 0.5 + pt.x * w * 0.38 * zoomLevel,
+          y: h * 0.52 - pt.y * h * 0.36 * zoomLevel - pt.z * 26,
+        });
 
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
@@ -223,11 +202,8 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
           else ctx.lineTo(q.x, q.y);
         });
         ctx.closePath();
-        ctx.strokeStyle = "#263042";
+        ctx.strokeStyle = "#262b33";
         ctx.lineWidth = 14;
-        ctx.stroke();
-        ctx.strokeStyle = "#526078";
-        ctx.lineWidth = 2;
         ctx.stroke();
 
         const cars = latest.frame?.cars ?? [];
@@ -249,9 +225,13 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
       draw();
     };
 
-    const initWebGPU = async () => {
+    const initStage = async () => {
       try {
-        const [THREE, TSL] = await Promise.all([import("three/webgpu"), import("three/tsl")]);
+        const [THREE, { GLTFLoader }, { RoomEnvironment }] = await Promise.all([
+          import("three/webgpu"),
+          import("three/addons/loaders/GLTFLoader.js"),
+          import("three/addons/environments/RoomEnvironment.js"),
+        ]);
         if (disposed) return;
 
         const renderer = new THREE.WebGPURenderer({
@@ -260,167 +240,188 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
           alpha: true,
         });
         renderer.toneMapping = THREE.AgXToneMapping;
-        renderer.toneMappingExposure = 1.05;
-        await renderer.init();
+        renderer.toneMappingExposure = 1.08;
+
+        const texLoader = new THREE.TextureLoader();
+        const gltfLoader = new GLTFLoader();
+
+        const loadTex = (url: string, srgb = true) =>
+          new Promise<InstanceType<typeof THREE.Texture> | null>((resolve) => {
+            texLoader.load(
+              url,
+              (tex) => {
+                if (srgb) tex.colorSpace = THREE.SRGBColorSpace;
+                tex.wrapS = THREE.RepeatWrapping;
+                tex.wrapT = THREE.RepeatWrapping;
+                resolve(tex);
+              },
+              undefined,
+              () => resolve(null),
+            );
+          });
+
+        const loadGlb = (url: string) =>
+          new Promise<InstanceType<typeof THREE.Group> | null>((resolve) => {
+            gltfLoader.load(
+              url,
+              (gltf) => resolve(gltf.scene as unknown as InstanceType<typeof THREE.Group>),
+              undefined,
+              () => resolve(null),
+            );
+          });
+
+        const [
+          ,
+          carTemplate,
+          towerTemplate,
+          asphaltTex,
+          asphaltNormalTex,
+          bahrainSkyTex,
+          silverstoneSkyTex,
+        ] = await Promise.all([
+          renderer.init(),
+          loadGlb("/models/f1_car.glb"),
+          loadGlb("/models/floodlight_tower.glb"),
+          loadTex("/textures/asphalt_albedo.jpg", true),
+          loadTex("/textures/asphalt_normal.jpg", false),
+          loadTex("/textures/bahrain_twilight_sky.jpg", true),
+          loadTex("/textures/silverstone_overcast_sky.jpg", true),
+        ]);
+
         if (disposed) {
           renderer.dispose();
           return;
         }
-        const isGpu =
-          typeof (renderer.backend as { isWebGPUBackend?: boolean } | undefined)
-            ?.isWebGPUBackend === "boolean" &&
-          Boolean((renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend);
-        setRendererLabel(isGpu ? "WebGPU" : "WebGL 2");
+        setStageReady(true);
 
         const scene = new THREE.Scene();
-        const camera = new THREE.PerspectiveCamera(42, 16 / 9, 0.1, 200);
+        const camera = new THREE.PerspectiveCamera(42, 16 / 9, 0.1, 240);
         camera.position.set(0, 18, 22);
 
-        const ambient = new THREE.AmbientLight(0xdbeafe, 1.35);
+        const ambient = new THREE.AmbientLight(0xdbeafe, 0.95);
         scene.add(ambient);
-        const keyLight = new THREE.DirectionalLight(0xffffff, 2.2);
-        keyLight.position.set(14, 28, 12);
+        const keyLight = new THREE.DirectionalLight(0xfff1dc, 2.3);
+        keyLight.position.set(16, 26, 12);
         scene.add(keyLight);
-        const rimLight = new THREE.DirectionalLight(0x38bdf8, 1.0);
-        rimLight.position.set(-18, 12, -16);
-        scene.add(rimLight);
+        const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.85);
+        fillLight.position.set(-18, 12, -14);
+        scene.add(fillLight);
+
+        let envTarget: { dispose?: () => void } | null = null;
+        try {
+          const pmrem = new THREE.PMREMGenerator(renderer);
+          const env = pmrem.fromScene(new RoomEnvironment(), 0.04);
+          scene.environment = env.texture;
+          scene.environmentIntensity = 0.78;
+          envTarget = env;
+          pmrem.dispose();
+        } catch {
+          // Headless fallback
+        }
+
+        const skyMat = new THREE.MeshBasicMaterial({
+          map: bahrainSkyTex ?? undefined,
+          color: 0xffffff,
+          side: THREE.BackSide,
+          depthWrite: false,
+          fog: false,
+        });
+        const skyDome = new THREE.Mesh(new THREE.SphereGeometry(95, 42, 24), skyMat);
+        scene.add(skyDome);
+
+        const sceneFog = new THREE.FogExp2(0x2a1f18, 0.011);
+        scene.fog = sceneFog;
+
+        const terrainTex = asphaltTex ? asphaltTex.clone() : null;
+        if (terrainTex) {
+          terrainTex.repeat.set(28, 28);
+          terrainTex.needsUpdate = true;
+        }
+        const terrainMat = new THREE.MeshStandardMaterial({
+          map: terrainTex ?? undefined,
+          normalMap: asphaltNormalTex ?? undefined,
+          normalScale: new THREE.Vector2(0.35, 0.35),
+          color: 0x26211c,
+          roughness: 0.92,
+          metalness: 0.04,
+        });
+        const terrainPlane = new THREE.Mesh(new THREE.CircleGeometry(94, 64), terrainMat);
+        terrainPlane.rotation.x = -Math.PI / 2;
+        terrainPlane.position.y = -0.18;
+        scene.add(terrainPlane);
 
         const trackGroup = new THREE.Group();
-        scene.add(trackGroup);
-
         const pitGroup = new THREE.Group();
-        scene.add(pitGroup);
+        const propsGroup = new THREE.Group();
+        scene.add(trackGroup, pitGroup, propsGroup);
 
-        // Grounded architectural telemetry reference grid beneath the circuit ribbon
-        const floorGroup = new THREE.Group();
-        const gridColor = latest.isLight ? 0x64748b : 0x38bdf8;
-        const gridMat = new THREE.MeshBasicMaterial({
-          color: gridColor,
-          transparent: true,
-          opacity: 0.12,
-          side: THREE.DoubleSide,
-        });
-        for (const r of [4, 8, 12, 16, 20]) {
-          const ringGeo = new THREE.RingGeometry(r - 0.025, r + 0.025, 96);
-          ringGeo.rotateX(-Math.PI / 2);
-          const ringMesh = new THREE.Mesh(ringGeo, gridMat);
-          ringMesh.position.y = -0.18;
-          floorGroup.add(ringMesh);
-        }
-        const spokeMat = new THREE.LineBasicMaterial({
-          color: gridColor,
-          transparent: true,
-          opacity: 0.1,
-        });
-        for (let a = 0; a < 12; a++) {
-          const ang = (a / 12) * Math.PI * 2;
-          const spokeGeo = new THREE.BufferGeometry().setFromPoints([
-            new THREE.Vector3(Math.cos(ang) * 2.5, -0.18, Math.sin(ang) * 2.5),
-            new THREE.Vector3(Math.cos(ang) * 20.5, -0.18, Math.sin(ang) * 20.5),
-          ]);
-          floorGroup.add(new THREE.Line(spokeGeo, spokeMat));
-        }
-        scene.add(floorGroup);
-
-        // TSL shader node material for animated racing ghost halo (compiles to WGSL / GLSL)
-        const ghostPulse = TSL.sin(TSL.time.mul(3.4)).mul(0.35).add(0.85);
-        const ghostMat = new THREE.MeshStandardNodeMaterial();
-        ghostMat.colorNode = TSL.color(0x38bdf8);
-        ghostMat.emissiveNode = TSL.color(0x60a5fa).mul(ghostPulse);
-        ghostMat.roughnessNode = TSL.float(0.2);
-
+        // Translucent cobalt-blue Blender pit-rejoin ghost car
         const ghostGroup = new THREE.Group();
-        const ghostBody = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.16, 0.92), ghostMat);
-        ghostBody.position.y = 0.12;
-        const ghostRing = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.64, 28), ghostMat);
-        ghostRing.rotation.x = -Math.PI / 2;
-        ghostRing.position.y = 0.04;
-        ghostGroup.add(ghostBody, ghostRing);
+        const ghostMat = new THREE.MeshPhysicalMaterial({
+          color: 0x3b82f6,
+          emissive: 0x1d4ed8,
+          emissiveIntensity: 0.85,
+          roughness: 0.2,
+          transparent: true,
+          opacity: 0.62,
+        });
+        if (carTemplate) {
+          const ghostModel = carTemplate.clone(true);
+          ghostModel.scale.setScalar(1.38);
+          ghostModel.traverse((child) => {
+            if ("isMesh" in child && (child as { isMesh?: boolean }).isMesh) {
+              (child as unknown as { material: unknown }).material = ghostMat;
+            }
+          });
+          ghostGroup.add(ghostModel);
+        } else {
+          const fallbackGhost = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.16, 0.92), ghostMat);
+          fallbackGhost.position.y = 0.12;
+          ghostGroup.add(fallbackGhost);
+        }
         ghostGroup.visible = false;
         scene.add(ghostGroup);
 
-        // 3-layer InstancedMesh pool (sculpted open-wheel chassis + rear wing + selection halo)
+        // Pool of 20 cloned sculpted Blender F1 cars reusing geometries + shared team clearcoat materials
         const MAX_CARS = 20;
-        const f1Shape = new THREE.Shape();
-        f1Shape.moveTo(-0.07, 0.56);
-        f1Shape.lineTo(0.07, 0.56);
-        f1Shape.lineTo(0.11, 0.28);
-        f1Shape.lineTo(0.22, 0.16);
-        f1Shape.lineTo(0.23, -0.14);
-        f1Shape.lineTo(0.15, -0.36);
-        f1Shape.lineTo(0.11, -0.44);
-        f1Shape.lineTo(-0.11, -0.44);
-        f1Shape.lineTo(-0.15, -0.36);
-        f1Shape.lineTo(-0.23, -0.14);
-        f1Shape.lineTo(-0.22, 0.16);
-        f1Shape.lineTo(-0.11, 0.28);
-        f1Shape.closePath();
+        const teamMaterialCache = new Map<
+          string,
+          InstanceType<typeof THREE.MeshPhysicalMaterial>
+        >();
+        const getLiveryMaterial = (teamName: string) => {
+          const hex = getTeamColor(teamName);
+          let mat = teamMaterialCache.get(hex);
+          if (!mat) {
+            mat = new THREE.MeshPhysicalMaterial({
+              color: new THREE.Color(hex),
+              metalness: 0.52,
+              roughness: 0.24,
+              clearcoat: 1.0,
+              clearcoatRoughness: 0.08,
+            });
+            teamMaterialCache.set(hex, mat);
+          }
+          return mat;
+        };
 
-        const chassisGeo = new THREE.ExtrudeGeometry(f1Shape, {
-          depth: 0.13,
-          bevelEnabled: true,
-          bevelThickness: 0.025,
-          bevelSize: 0.02,
-          bevelSegments: 2,
-        });
-        chassisGeo.rotateX(Math.PI / 2);
-        chassisGeo.translate(0, 0.16, 0);
+        const carPool: InstanceType<typeof THREE.Group>[] = [];
+        const fallbackChassisGeo = new THREE.BoxGeometry(0.44, 0.15, 0.96);
+        fallbackChassisGeo.translate(0, 0.12, 0);
 
-        const wingGeo = new THREE.BoxGeometry(0.56, 0.06, 0.16);
-        wingGeo.translate(0, 0.24, -0.38);
-
-        const tailGeo = new THREE.BoxGeometry(0.11, 0.06, 0.05);
-        tailGeo.translate(0, 0.14, -0.47);
-
-        const haloGeo = new THREE.RingGeometry(0.36, 0.48, 24);
-        haloGeo.rotateX(-Math.PI / 2);
-        haloGeo.translate(0, 0.03, 0);
-
-        const chassisMat = new THREE.MeshStandardMaterial({
-          color: 0xffffff,
-          roughness: 0.28,
-          metalness: 0.48,
-        });
-        const wingMat = new THREE.MeshStandardMaterial({
-          color: 0x111827,
-          roughness: 0.55,
-          metalness: 0.2,
-        });
-        const tailMat = new THREE.MeshBasicMaterial({ color: 0xff1e2d });
-        const haloMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-
-        const carChassisInst = new THREE.InstancedMesh(chassisGeo, chassisMat, MAX_CARS);
-        const carWingInst = new THREE.InstancedMesh(wingGeo, wingMat, MAX_CARS);
-        const carTailInst = new THREE.InstancedMesh(tailGeo, tailMat, MAX_CARS);
-        const carHaloInst = new THREE.InstancedMesh(haloGeo, haloMat, MAX_CARS);
-        carChassisInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-        carWingInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-        carTailInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-        carHaloInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-        carChassisInst.frustumCulled = false;
-        carWingInst.frustumCulled = false;
-        carTailInst.frustumCulled = false;
-        carHaloInst.frustumCulled = false;
-
-        const initMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
-        const initColor = new THREE.Color(0x9ca3af);
         for (let i = 0; i < MAX_CARS; i++) {
-          carChassisInst.setMatrixAt(i, initMatrix);
-          carWingInst.setMatrixAt(i, initMatrix);
-          carTailInst.setMatrixAt(i, initMatrix);
-          carHaloInst.setMatrixAt(i, initMatrix);
-          carChassisInst.setColorAt(i, initColor);
-          carHaloInst.setColorAt(i, initColor);
+          const wrapper = new THREE.Group();
+          if (carTemplate) {
+            const clone = carTemplate.clone(true);
+            clone.scale.setScalar(1.32);
+            wrapper.add(clone);
+          } else {
+            wrapper.add(new THREE.Mesh(fallbackChassisGeo, getLiveryMaterial("default")));
+          }
+          wrapper.visible = false;
+          carPool.push(wrapper);
+          scene.add(wrapper);
         }
-        carChassisInst.instanceMatrix.needsUpdate = true;
-        carWingInst.instanceMatrix.needsUpdate = true;
-        carTailInst.instanceMatrix.needsUpdate = true;
-        carHaloInst.instanceMatrix.needsUpdate = true;
-        if (carChassisInst.instanceColor) carChassisInst.instanceColor.needsUpdate = true;
-        if (carHaloInst.instanceColor) carHaloInst.instanceColor.needsUpdate = true;
-        scene.add(carChassisInst, carWingInst, carTailInst, carHaloInst);
 
-        // Wet weather droplet points (Silverstone rain frames)
         const rainCount = 420;
         const rainPos = new Float32Array(rainCount * 3);
         for (let i = 0; i < rainCount; i++) {
@@ -433,10 +434,10 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
         const rainPoints = new THREE.Points(
           rainGeo,
           new THREE.PointsMaterial({
-            color: 0x7dd3fc,
-            size: 0.09,
+            color: 0x93c5fd,
+            size: 0.085,
             transparent: true,
-            opacity: 0.55,
+            opacity: 0.5,
           }),
         );
         rainPoints.visible = false;
@@ -471,26 +472,40 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
 
         let roadMatRef: InstanceType<typeof THREE.MeshStandardMaterial> | null = null;
         let builtProfile: TrackProfile = getTrackProfile(latest.slug);
+
         const buildTrackGeometry = (slug: string) => {
           disposeObject3DTree(trackGroup);
           disposeObject3DTree(pitGroup);
+          disposeObject3DTree(propsGroup);
           roadMatRef = null;
 
           builtProfile = getTrackProfile(slug);
           const pts = builtProfile.spline.points.map(toWorld);
           const n = pts.length;
-          const halfW = 0.62;
+          const halfW = 0.66;
           const positions: number[] = [];
+          const uvs: number[] = [];
           const indices: number[] = [];
-          const sectorLines: [number[], number[], number[]] = [[], [], []];
+          const leftEdge: InstanceType<typeof THREE.Vector3>[] = [];
+          const rightEdge: InstanceType<typeof THREE.Vector3>[] = [];
+          let cumDist = 0;
 
           for (let i = 0; i < n; i++) {
             const p = pts[i];
             const nxt = pts[(i + 1) % n];
+            const segLen = p.distanceTo(nxt);
             const tan = new THREE.Vector3().subVectors(nxt, p).normalize();
             const side = new THREE.Vector3(-tan.z, 0, tan.x).multiplyScalar(halfW);
-            positions.push(p.x - side.x, p.y, p.z - side.z);
-            positions.push(p.x + side.x, p.y, p.z + side.z);
+
+            const lx = p.x - side.x;
+            const lz = p.z - side.z;
+            const rx = p.x + side.x;
+            const rz = p.z + side.z;
+            positions.push(lx, p.y, lz, rx, p.y, rz);
+            uvs.push(0, cumDist * 0.48, 1, cumDist * 0.48);
+            leftEdge.push(new THREE.Vector3(lx, p.y + 0.015, lz));
+            rightEdge.push(new THREE.Vector3(rx, p.y + 0.015, rz));
+            cumDist += segLen;
 
             const iNext = (i + 1) % n;
             const v0 = i * 2;
@@ -498,94 +513,65 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
             const v2 = iNext * 2;
             const v3 = iNext * 2 + 1;
             indices.push(v0, v2, v1, v1, v2, v3);
-
-            const frac = i / n;
-            const secIdx =
-              frac < builtProfile.sectors[0] ? 0 : frac < builtProfile.sectors[1] ? 1 : 2;
-            sectorLines[secIdx].push(p.x, p.y + 0.04, p.z);
           }
 
           const roadGeo = new THREE.BufferGeometry();
           roadGeo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+          roadGeo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
           roadGeo.setIndex(indices);
           roadGeo.computeVertexNormals();
+
           const roadMat = new THREE.MeshStandardMaterial({
-            color: latest.isLight ? 0x334155 : 0x1b2230,
-            roughness: 0.72,
-            metalness: 0.1,
+            map: asphaltTex ?? undefined,
+            normalMap: asphaltNormalTex ?? undefined,
+            normalScale: new THREE.Vector2(0.85, 0.85),
+            color: asphaltTex ? 0xcbd5e1 : 0x262b33,
+            roughness: 0.76,
+            metalness: 0.08,
             side: THREE.DoubleSide,
           });
           roadMatRef = roadMat;
           trackGroup.add(new THREE.Mesh(roadGeo, roadMat));
 
-          // TSL animated sector centerline accents with travelling telemetry pulse (S1 Red / S2 Cyan / S3 Amber)
-          const secHex = [0xe8002d, 0x27f4d2, 0xf59e0b];
-          sectorLines.forEach((coords, sIdx) => {
-            if (coords.length < 6) return;
-            const curvePts: InstanceType<typeof THREE.Vector3>[] = [];
-            for (let k = 0; k < coords.length; k += 3) {
-              curvePts.push(new THREE.Vector3(coords[k], coords[k + 1], coords[k + 2]));
-            }
-            const tubeGeo = new THREE.TubeGeometry(
-              new THREE.CatmullRomCurve3(curvePts, false),
-              Math.max(16, curvePts.length),
-              0.058,
-              6,
-              false,
+          // Crisp white FIA painted track boundary lines
+          const lineMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.45 });
+          for (const edgePts of [leftEdge, rightEdge]) {
+            const edgeGeo = new THREE.TubeGeometry(
+              new THREE.CatmullRomCurve3(edgePts, true),
+              Math.max(64, n * 2),
+              0.022,
+              4,
+              true,
             );
-            const secNodeMat = new THREE.MeshStandardNodeMaterial();
-            const secPulse = TSL.sin(TSL.uv().x.mul(28.0).sub(TSL.time.mul(3.5)))
-              .mul(0.28)
-              .add(0.82);
-            secNodeMat.colorNode = TSL.color(secHex[sIdx]);
-            secNodeMat.emissiveNode = TSL.color(secHex[sIdx]).mul(secPulse);
-            trackGroup.add(new THREE.Mesh(tubeGeo, secNodeMat));
-          });
+            trackGroup.add(new THREE.Mesh(edgeGeo, lineMat));
+          }
 
-          // Luminous outer track kerb shoulder accents along perimeter
-          const kerbPts = [...pts, pts[0]];
-          const kerbGeo = new THREE.TubeGeometry(
-            new THREE.CatmullRomCurve3(kerbPts, true),
-            Math.max(64, pts.length * 2),
-            0.028,
-            5,
-            true,
-          );
-          const kerbMat = new THREE.MeshStandardMaterial({
-            color: latest.isLight ? 0x94a3b8 : 0x334155,
-            emissive: 0x0f172a,
-            roughness: 0.65,
-          });
-          const kerbMesh = new THREE.Mesh(kerbGeo, kerbMat);
-          kerbMesh.position.y = -0.025;
-          trackGroup.add(kerbMesh);
-
-          // Pit lane ribbon
+          // Asphalt pit lane apron
           const pitPts = builtProfile.pitSpline.map(toWorld);
           if (pitPts.length >= 2) {
             const pitGeo = new THREE.TubeGeometry(
               new THREE.CatmullRomCurve3(pitPts, false),
-              32,
-              0.08,
-              6,
+              36,
+              0.11,
+              5,
               false,
             );
-            const pitMat = new THREE.MeshStandardMaterial({
-              color: 0x38bdf8,
-              emissive: 0x1d4ed8,
-              emissiveIntensity: 0.5,
-            });
-            pitGroup.add(new THREE.Mesh(pitGeo, pitMat));
+            pitGroup.add(
+              new THREE.Mesh(
+                pitGeo,
+                new THREE.MeshStandardMaterial({
+                  map: asphaltTex ?? undefined,
+                  color: 0x3b4454,
+                  roughness: 0.65,
+                }),
+              ),
+            );
           }
 
-          // Painted apex kerb markers along sharp corners
-          const redKerbMat = new THREE.MeshStandardMaterial({
-            color: 0xe8002d,
-            emissive: 0x7f1d1d,
-            emissiveIntensity: 0.45,
-          });
-          const whiteKerbMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.5 });
-          const kerbBlockGeo = new THREE.BoxGeometry(0.18, 0.04, 0.26);
+          // Alternating red-and-white sculpted apex kerbs on sharp corners
+          const redKerbMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.55 });
+          const whiteKerbMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.55 });
+          const kerbBlockGeo = new THREE.BoxGeometry(0.18, 0.036, 0.28);
           for (let i = 1; i < n - 1; i++) {
             const pPrev = pts[(i - 1 + n) % n];
             const pCur = pts[i];
@@ -593,7 +579,7 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
             const v1 = new THREE.Vector3().subVectors(pCur, pPrev).normalize();
             const v2 = new THREE.Vector3().subVectors(pNext, pCur).normalize();
             const crossY = v1.z * v2.x - v1.x * v2.z;
-            if (Math.abs(crossY) > 0.22) {
+            if (Math.abs(crossY) > 0.2) {
               const sideVec = new THREE.Vector3(-v1.z, 0, v1.x).multiplyScalar(
                 crossY > 0 ? -(halfW + 0.08) : halfW + 0.08,
               );
@@ -604,31 +590,47 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
             }
           }
 
-          // Start/Finish Gantry pillars + floodlight straight pool at index 0
+          // Stadium floodlight towers around perimeter (sculpted Blender masts)
+          if (towerTemplate) {
+            const towerStep = Math.max(8, Math.floor(n / 7));
+            for (let i = 0; i < n; i += towerStep) {
+              const p = pts[i];
+              const nxt = pts[(i + 1) % n];
+              const tan = new THREE.Vector3().subVectors(nxt, p).normalize();
+              const outSide = new THREE.Vector3(-tan.z, 0, tan.x).multiplyScalar(2.4);
+              const mast = towerTemplate.clone(true);
+              mast.scale.setScalar(0.85);
+              mast.position.set(p.x + outSide.x, -0.22, p.z + outSide.z);
+              mast.lookAt(p.x, -0.22, p.z);
+              propsGroup.add(mast);
+            }
+          }
+
+          // Detailed Start/Finish timing gantry
           const p0 = pts[0];
           const p1 = pts[1];
           const sfTan = new THREE.Vector3().subVectors(p1, p0).normalize();
           const sfYaw = Math.atan2(sfTan.x, sfTan.z);
           const gantry = new THREE.Group();
-          const barMat = new THREE.MeshStandardMaterial({ color: 0xe8002d, emissive: 0x991b1b });
-          const pillarMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.6 });
-          const bar = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.14, 0.18), barMat);
-          bar.position.y = 0.88;
-          const pLeft = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.9, 0.1), pillarMat);
-          pLeft.position.set(-0.7, 0.45, 0);
-          const pRight = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.9, 0.1), pillarMat);
-          pRight.position.set(0.7, 0.45, 0);
-          const floodGeo = new THREE.CircleGeometry(1.8, 32);
-          floodGeo.rotateX(-Math.PI / 2);
-          const floodMat = new THREE.MeshBasicMaterial({
-            color: 0xfff7ed,
-            transparent: true,
-            opacity: latest.isLight ? 0.06 : 0.09,
-            depthWrite: false,
+          const trussMat = new THREE.MeshStandardMaterial({
+            color: 0x334155,
+            metalness: 0.72,
+            roughness: 0.35,
           });
-          const floodPool = new THREE.Mesh(floodGeo, floodMat);
-          floodPool.position.y = -0.16;
-          gantry.add(bar, pLeft, pRight, floodPool);
+          const lightMat = new THREE.MeshStandardMaterial({
+            color: 0xffedd5,
+            emissive: 0xfb923c,
+            emissiveIntensity: 1.4,
+          });
+          const bar = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.16, 0.22), trussMat);
+          bar.position.y = 0.94;
+          const strip = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.05, 0.24), lightMat);
+          strip.position.y = 0.93;
+          const pLeft = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.96, 0.12), trussMat);
+          pLeft.position.set(-0.76, 0.48, 0);
+          const pRight = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.96, 0.12), trussMat);
+          pRight.position.set(0.76, 0.48, 0);
+          gantry.add(bar, strip, pLeft, pRight);
           gantry.position.copy(p0);
           gantry.rotation.y = sfYaw;
           trackGroup.add(gantry);
@@ -661,7 +663,6 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
         let simClock = 0;
         let lastTs = performance.now();
 
-        // Zero-allocation scratch math objects for the rAF hot loop
         const scratchPos = new THREE.Vector3();
         const scratchNext = new THREE.Vector3();
         const scratchTargetWorld = new THREE.Vector3();
@@ -669,13 +670,6 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
         const scratchGhostPos = new THREE.Vector3();
         const scratchGhostNext = new THREE.Vector3();
         const scratchCallout = new THREE.Vector3();
-        const scratchCarPos = new THREE.Vector3();
-        const scratchCarScale = new THREE.Vector3();
-        const scratchCarQuat = new THREE.Quaternion();
-        const scratchUpAxis = new THREE.Vector3(0, 1, 0);
-        const scratchMat4 = new THREE.Matrix4();
-        const scratchHiddenMat4 = new THREE.Matrix4().makeScale(0, 0, 0);
-        const scratchColor = new THREE.Color();
         const desiredCamPos = new THREE.Vector3(0, 18, 22);
         const desiredLookTarget = new THREE.Vector3(0, 0.3, 0);
         const smoothCamPos = new THREE.Vector3(0, 18, 22);
@@ -697,20 +691,32 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
           simClock += dt;
 
           if (latest.autoOrbit && !dragging) {
-            yawOffset += dt * 0.25;
+            yawOffset += dt * 0.22;
           }
 
           const frame = latest.frame;
           const cars = frame?.cars ?? [];
           const prof = builtProfile;
           const isWet = (frame?.rainfall ?? 0) > 0;
+          const isBritish = latest.slug === "2025_silverstone";
+
+          skyDome.visible = true;
+          skyMat.map = (isBritish ? silverstoneSkyTex : bahrainSkyTex) ?? null;
+          skyMat.color.setHex(latest.isLight ? 0xf6f3ea : 0xa5b4cf);
+          scene.background = null;
+          sceneFog.color.setHex(
+            latest.isLight ? (isBritish ? 0xa3b39a : 0xc0aa92) : isBritish ? 0x161f19 : 0x241b16,
+          );
+          terrainMat.color.setHex(
+            latest.isLight ? (isBritish ? 0x9ab08e : 0xcfb999) : isBritish ? 0x1a261d : 0x2a2018,
+          );
+          ambient.intensity = latest.isLight ? 1.45 : isBritish ? 1.05 : 0.85;
+
           rainPoints.visible = isWet;
-          if (isWet) {
-            rainPoints.rotation.y = simClock * 0.15;
-          }
+          if (isWet) rainPoints.rotation.y = simClock * 0.15;
           if (roadMatRef) {
-            roadMatRef.roughness = isWet ? 0.22 : 0.72;
-            roadMatRef.metalness = isWet ? 0.35 : 0.1;
+            roadMatRef.roughness = isWet ? 0.22 : 0.76;
+            roadMatRef.metalness = isWet ? 0.32 : 0.08;
           }
 
           const leader = cars[0];
@@ -724,11 +730,9 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
 
           const count = Math.min(MAX_CARS, cars.length);
           for (let i = 0; i < MAX_CARS; i++) {
+            const carObj = carPool[i];
             if (i >= count) {
-              carChassisInst.setMatrixAt(i, scratchHiddenMat4);
-              carWingInst.setMatrixAt(i, scratchHiddenMat4);
-              carTailInst.setMatrixAt(i, scratchHiddenMat4);
-              carHaloInst.setMatrixAt(i, scratchHiddenMat4);
+              carObj.visible = false;
               continue;
             }
             const c = cars[i];
@@ -740,21 +744,24 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
             const heading = Math.atan2(scratchNext.x - scratchPos.x, scratchNext.z - scratchPos.z);
 
             const isTarget = c.driver_number === latest.targetDn;
-            const scaleScalar = isTarget ? 1.25 : 0.92;
-            scratchCarPos.set(scratchPos.x, scratchPos.y + 0.05, scratchPos.z);
-            scratchCarQuat.setFromAxisAngle(scratchUpAxis, heading);
-            scratchCarScale.setScalar(scaleScalar);
-            scratchMat4.compose(scratchCarPos, scratchCarQuat, scratchCarScale);
+            carObj.visible = true;
+            carObj.position.set(scratchPos.x, scratchPos.y + 0.02, scratchPos.z);
+            carObj.rotation.y = heading;
+            carObj.scale.setScalar(isTarget ? 1.24 : 0.96);
 
-            carChassisInst.setMatrixAt(i, scratchMat4);
-            carWingInst.setMatrixAt(i, scratchMat4);
-            carTailInst.setMatrixAt(i, scratchMat4);
-            carHaloInst.setMatrixAt(i, scratchMat4);
-
-            scratchColor.set(getTeamColor(c.team_name));
-            carChassisInst.setColorAt(i, scratchColor);
-            scratchColor.set(isTarget ? "#27f4d2" : "#ffffff");
-            carHaloInst.setColorAt(i, scratchColor);
+            // Apply metallic clearcoat livery material once per car team change
+            const targetMat = getLiveryMaterial(c.team_name);
+            if (carObj.userData.teamColor !== c.team_name) {
+              carObj.userData.teamColor = c.team_name;
+              carObj.traverse((node) => {
+                if ("isMesh" in node && (node as { isMesh?: boolean }).isMesh) {
+                  const m = (node as { material?: { name?: string } }).material;
+                  if (!m?.name || m.name === "LiveryBody") {
+                    (node as unknown as { material: unknown }).material = targetMat;
+                  }
+                }
+              });
+            }
 
             if (isTarget) {
               scratchTargetWorld.copy(scratchPos);
@@ -763,7 +770,7 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
 
             if (isTarget || i < 4) {
               scratchProj.copy(scratchPos);
-              scratchProj.y += 0.55;
+              scratchProj.y += 0.58;
               scratchProj.project(camera);
               if (scratchProj.z < 1) {
                 screenLabels.push({
@@ -776,14 +783,7 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
               }
             }
           }
-          carChassisInst.instanceMatrix.needsUpdate = true;
-          carWingInst.instanceMatrix.needsUpdate = true;
-          carTailInst.instanceMatrix.needsUpdate = true;
-          carHaloInst.instanceMatrix.needsUpdate = true;
-          if (carChassisInst.instanceColor) carChassisInst.instanceColor.needsUpdate = true;
-          if (carHaloInst.instanceColor) carHaloInst.instanceColor.needsUpdate = true;
 
-          // Holographic blue pit-rejoin ghost car driven by selected What-If pit lap
           const targetCar = cars.find((c) => c.driver_number === latest.targetDn);
           if (targetCar) {
             const targetPhase =
@@ -794,7 +794,7 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
             toWorldInto(sampleSplineAtPhase(prof, ghostPhase), scratchGhostPos);
             toWorldInto(sampleSplineAtPhase(prof, ghostPhase + 0.006), scratchGhostNext);
             ghostGroup.visible = true;
-            ghostGroup.position.set(scratchGhostPos.x, scratchGhostPos.y + 0.07, scratchGhostPos.z);
+            ghostGroup.position.set(scratchGhostPos.x, scratchGhostPos.y + 0.04, scratchGhostPos.z);
             ghostGroup.rotation.y = Math.atan2(
               scratchGhostNext.x - scratchGhostPos.x,
               scratchGhostNext.z - scratchGhostPos.z,
@@ -817,7 +817,6 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
             ghostGroup.visible = false;
           }
 
-          // Exponentially damped camera positioning
           if (latest.camMode === "chase" && hasTarget) {
             const dist = 7.5 / zoomLevel;
             desiredCamPos.set(
@@ -827,11 +826,11 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
             );
             desiredLookTarget.copy(scratchTargetWorld);
           } else {
-            const dist = 25.0 / zoomLevel;
-            const cy = Math.sin(pitchAngle) * dist;
+            const dist = 20.0 / zoomLevel;
+            const cy = Math.max(2.1, Math.sin(pitchAngle) * dist);
             const horiz = Math.cos(pitchAngle) * dist;
             desiredCamPos.set(Math.sin(yawOffset) * horiz, cy, Math.cos(yawOffset) * horiz);
-            desiredLookTarget.set(0, 0.3, 0);
+            desiredLookTarget.set(0, 0.7, 0);
           }
           if (cameraSnapNext) {
             smoothCamPos.copy(desiredCamPos);
@@ -847,7 +846,6 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
 
           renderer.render(scene, camera);
 
-          // Draw crisp HUD overlay labels
           const hCtx = hudCanvas.getContext("2d");
           if (hCtx) {
             const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -873,7 +871,7 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
             hCtx.textAlign = "center";
             hCtx.fillStyle = latest.isLight
               ? "rgba(51, 65, 85, 0.85)"
-              : "rgba(148, 163, 184, 0.82)";
+              : "rgba(148, 163, 184, 0.84)";
             hCtx.font = "500 10px ui-sans-serif, system-ui, sans-serif";
             for (const c of prof.callouts) {
               toWorldInto(sampleSplineAtPhase(prof, c.idxFrac), scratchCallout);
@@ -890,7 +888,7 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
             hCtx.textAlign = "left";
             hCtx.fillStyle = latest.isLight
               ? "rgba(17, 22, 31, 0.88)"
-              : "rgba(226, 232, 240, 0.86)";
+              : "rgba(226, 232, 240, 0.88)";
             hCtx.font = "600 11px ui-sans-serif, system-ui, sans-serif";
             hCtx.fillText(
               `${prof.name} | ${prof.lengthKm} | ${isWet ? "Wet Track" : "Dry Grip"}`,
@@ -898,7 +896,7 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
               18,
             );
             hCtx.fillStyle = latest.isLight ? "#1d4ed8" : "#93c5fd";
-            hCtx.fillText("Blue ghost = simulated pit rejoin", 12, hh - 14);
+            hCtx.fillText("Blue car = projected pit rejoin", 12, hh - 14);
           }
 
           scheduleNextFrame();
@@ -907,9 +905,8 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
         const io = new IntersectionObserver(
           (entries) => {
             stageVisible = entries.some((entry) => entry.isIntersecting);
-            if (stageVisible && !document.hidden) {
-              scheduleNextFrame();
-            } else if (!stageVisible && rafId !== 0) {
+            if (stageVisible && !document.hidden) scheduleNextFrame();
+            else if (!stageVisible && rafId !== 0) {
               cancelAnimationFrame(rafId);
               rafId = 0;
             }
@@ -924,9 +921,7 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
               cancelAnimationFrame(rafId);
               rafId = 0;
             }
-          } else if (stageVisible) {
-            scheduleNextFrame();
-          }
+          } else if (stageVisible) scheduleNextFrame();
         };
         document.addEventListener("visibilitychange", onVisChange);
 
@@ -936,7 +931,6 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
             activeRebuildTrack(latest.slug);
           }
         };
-        // Render frame 0 synchronously so initial visual state is immediately visible
         renderFrame(performance.now());
 
         activeThreeDestroy = () => {
@@ -948,29 +942,27 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
           document.removeEventListener("visibilitychange", onVisChange);
           disposeObject3DTree(trackGroup);
           disposeObject3DTree(pitGroup);
-          disposeObject3DTree(floorGroup);
+          disposeObject3DTree(propsGroup);
           disposeObject3DTree(ghostGroup);
+          for (const car of carPool) disposeObject3DTree(car);
+          for (const mat of teamMaterialCache.values()) mat.dispose();
           ghostMat.dispose();
+          skyDome.geometry.dispose();
+          skyMat.dispose();
+          terrainPlane.geometry.dispose();
+          terrainMat.dispose();
+          asphaltTex?.dispose();
+          asphaltNormalTex?.dispose();
+          bahrainSkyTex?.dispose();
+          silverstoneSkyTex?.dispose();
+          envTarget?.dispose?.();
           rainGeo.dispose();
           (rainPoints.material as { dispose?: () => void }).dispose?.();
-          chassisGeo.dispose();
-          chassisMat.dispose();
-          wingGeo.dispose();
-          wingMat.dispose();
-          tailGeo.dispose();
-          tailMat.dispose();
-          haloGeo.dispose();
-          haloMat.dispose();
-          carChassisInst.dispose();
-          carWingInst.dispose();
-          carTailInst.dispose();
-          carHaloInst.dispose();
+          fallbackChassisGeo.dispose();
           renderer.dispose();
         };
       } catch {
-        if (!disposed) {
-          setupFallback2D();
-        }
+        if (!disposed) setupFallback2D();
       }
     };
 
@@ -1004,7 +996,7 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
     glCanvas.addEventListener("pointercancel", onUp);
     glCanvas.addEventListener("dblclick", onDblClick);
 
-    void initWebGPU();
+    void initStage();
 
     return () => {
       disposed = true;
@@ -1032,12 +1024,10 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
         zoomLevel = 1.38;
       } else {
         yawOffset = -0.58;
-        pitchAngle = 0.72;
+        pitchAngle = 0.28;
         zoomLevel = 1.0;
       }
-      if (slug) {
-        forceRenderFn?.();
-      }
+      if (slug) forceRenderFn?.();
     },
   );
 
@@ -1058,6 +1048,7 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
 
   return (
     <div
+      data-stage-ready={stageReady() ? "true" : "false"}
       {...stylex.attrs(
         styles.wrapper,
         props.isLightTheme && styles.wrapperLight,
@@ -1104,12 +1095,6 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
           -
         </button>
       </div>
-      <span
-        id="renderer-badge"
-        {...stylex.attrs(styles.badge, props.isLightTheme && styles.badgeLight)}
-      >
-        {rendererLabel()}
-      </span>
     </div>
   );
 }

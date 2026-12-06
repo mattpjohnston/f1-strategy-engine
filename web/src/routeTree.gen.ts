@@ -11,7 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as PitWallRouteImport } from './routes/pit-wall'
-import { Route as LabsPitStrategyRouteImport } from './routes/labs/pit-strategy'
+import { Route as LabsSignalsAndNoiseRouteImport } from './routes/labs/signals-and-noise'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -23,40 +23,40 @@ const PitWallRoute = PitWallRouteImport.update({
   path: '/pit-wall',
   getParentRoute: () => rootRouteImport,
 } as any)
-const LabsPitStrategyRoute = LabsPitStrategyRouteImport.update({
-  id: '/labs/pit-strategy',
-  path: '/labs/pit-strategy',
+const LabsSignalsAndNoiseRoute = LabsSignalsAndNoiseRouteImport.update({
+  id: '/labs/signals-and-noise',
+  path: '/labs/signals-and-noise',
   getParentRoute: () => rootRouteImport,
 } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/pit-wall': typeof PitWallRoute
-  '/labs/pit-strategy': typeof LabsPitStrategyRoute
+  '/labs/signals-and-noise': typeof LabsSignalsAndNoiseRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/pit-wall': typeof PitWallRoute
-  '/labs/pit-strategy': typeof LabsPitStrategyRoute
+  '/labs/signals-and-noise': typeof LabsSignalsAndNoiseRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/pit-wall': typeof PitWallRoute
-  '/labs/pit-strategy': typeof LabsPitStrategyRoute
+  '/labs/signals-and-noise': typeof LabsSignalsAndNoiseRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/pit-wall' | '/labs/pit-strategy'
+  fullPaths: '/' | '/pit-wall' | '/labs/signals-and-noise'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/pit-wall' | '/labs/pit-strategy'
-  id: '__root__' | '/' | '/pit-wall' | '/labs/pit-strategy'
+  to: '/' | '/pit-wall' | '/labs/signals-and-noise'
+  id: '__root__' | '/' | '/pit-wall' | '/labs/signals-and-noise'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   PitWallRoute: typeof PitWallRoute
-  LabsPitStrategyRoute: typeof LabsPitStrategyRoute
+  LabsSignalsAndNoiseRoute: typeof LabsSignalsAndNoiseRoute
 }
 
 declare module '@tanstack/solid-router' {
@@ -75,11 +75,11 @@ declare module '@tanstack/solid-router' {
       preLoaderRoute: typeof PitWallRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/labs/pit-strategy': {
-      id: '/labs/pit-strategy'
-      path: '/labs/pit-strategy'
-      fullPath: '/labs/pit-strategy'
-      preLoaderRoute: typeof LabsPitStrategyRouteImport
+    '/labs/signals-and-noise': {
+      id: '/labs/signals-and-noise'
+      path: '/labs/signals-and-noise'
+      fullPath: '/labs/signals-and-noise'
+      preLoaderRoute: typeof LabsSignalsAndNoiseRouteImport
       parentRoute: typeof rootRouteImport
     }
   }
@@ -88,7 +88,7 @@ declare module '@tanstack/solid-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   PitWallRoute: PitWallRoute,
-  LabsPitStrategyRoute: LabsPitStrategyRoute,
+  LabsSignalsAndNoiseRoute: LabsSignalsAndNoiseRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

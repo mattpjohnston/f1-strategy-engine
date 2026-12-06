@@ -22,45 +22,185 @@ interface TrackOption {
   readonly summary: string;
   readonly detail: string;
   readonly primaryCta: string;
-  readonly primaryRoute: "/labs/pit-strategy" | "/pit-wall";
+  readonly primaryRoute: "/labs/signals-and-noise" | "/pit-wall";
 }
 
 const LEARNING_TRACKS: readonly TrackOption[] = [
   {
     id: "ds_ml",
-    label: "Data Science & Machine Learning",
-    summary: "Causal boundaries, hierarchical priors, calibration, and honest rejection gates.",
+    label: "Data Science Foundations",
+    summary: "Outlier robustness, wake noise, fuel-burn confounding, and honest comparisons.",
     detail:
-      "Start with how raw OpenF1 stints leak future outcomes if not stripped at the loader, then test why calibrated PM2 works while ML-4 gets rejected out of sample.",
-    primaryCta: "Start Lab 1 Strategy Guide",
-    primaryRoute: "/labs/pit-strategy",
+      "Start with Unit 1 on real 2025 Bahrain laps. Watch raw averages get dragged upward by pit stops and Safety Cars, strip confounding fuel burn, and sync telemetry plots directly to the 3D track.",
+    primaryCta: "Start Unit 1: Signals & Noise",
+    primaryRoute: "/labs/signals-and-noise",
   },
   {
     id: "f1_strategy",
-    label: "F1 Race Strategy",
-    summary: "Undercut timing, virtual pit-corrected gaps, wet-to-dry crossovers, and penalties.",
+    label: "Race Strategy & Undercuts",
+    summary: "Pit-corrected gaps, wet-to-dry crossovers, penalties, and rejoin traffic windows.",
     detail:
-      "Jump straight onto the Grand Prix Pit Wall across Bahrain, Silverstone, Madring, and Mexico City with 3D circuit replay and live rejoin ghosts.",
+      "Step onto the Grand Prix Pit Wall across Bahrain, Silverstone, Madring, and Mexico City with 3D circuit replay and projected pit rejoin positions.",
     primaryCta: "Open Grand Prix Pit Wall",
     primaryRoute: "/pit-wall",
   },
   {
     id: "mlops",
-    label: "Causal Evaluation & MLOps",
-    summary: "86-race chronological splits, Databricks promotion gates, and evidence ledgers.",
+    label: "Machine Learning Evaluation",
+    summary: "Strict chronological validation, calibration, and rejecting overfit complexity.",
     detail:
-      "Audit every model on unseen 2025 races and the 2026 regulation shift, including models intentionally kept rejected when linear priors win on RMSE or LogLoss.",
-    primaryCta: "Inspect 86-Race Evidence",
+      "Inspect how models fitted strictly on 2023 to 2024 seasons hold up on unseen 2025 and 2026 races, including complex models kept rejected when simpler priors generalize better.",
+    primaryCta: "Inspect Benchmark Evidence",
     primaryRoute: "/pit-wall",
   },
   {
     id: "simulation",
-    label: "Python & Rust/WASM Simulation",
-    summary: "20-car Monte Carlo rollouts, Common Random Numbers, and browser WebAssembly parity.",
+    label: "Decision Modeling & Simulation",
+    summary: "20-car strategy rollouts, paired random futures, and expected points curves.",
     detail:
-      "Experiment directly inside Lab 1 or Pit Wall with the pure Rust simulator compiled to WebAssembly, executing trained GBDT and logistic models off the main thread.",
-    primaryCta: "Run Rust/WASM in Lab 1",
-    primaryRoute: "/labs/pit-strategy",
+      "Sweep candidate pit laps and rival pit aggression interactively inside the Grand Prix Pit Wall simulator to measure expected championship points.",
+    primaryCta: "Explore Race Simulator",
+    primaryRoute: "/pit-wall",
+  },
+];
+
+interface CurriculumUnit {
+  readonly part: string;
+  readonly unit: string;
+  readonly title: string;
+  readonly question: string;
+  readonly status: "live" | "preview" | "planned";
+  readonly statusLabel: string;
+  readonly to: "/labs/signals-and-noise" | "/pit-wall" | null;
+}
+
+const CURRICULUM_UNITS: readonly CurriculumUnit[] = [
+  {
+    part: "Part 1 Foundations of Data",
+    unit: "Unit 1",
+    title: "Signals, Noise & Outliers",
+    question:
+      "Why raw averages lie, filtering pit/SC anomalies, dirty air wakes, and separating fuel burn from tyre wear.",
+    status: "live",
+    statusLabel: "Live now",
+    to: "/labs/signals-and-noise",
+  },
+  {
+    part: "Part 1 Foundations of Data",
+    unit: "Unit 2",
+    title: "Confounding, Simpson's Paradox & Data Leakage",
+    question: "Why post-race stint lengths and evolving grip invert naive correlations.",
+    status: "planned",
+    statusLabel: "Planned",
+    to: null,
+  },
+  {
+    part: "Part 1 Foundations of Data",
+    unit: "Unit 3",
+    title: "Baseline Models & Honest Validation",
+    question: "Mean baselines, chronological race splits, and proper scoring metrics.",
+    status: "planned",
+    statusLabel: "Planned",
+    to: null,
+  },
+  {
+    part: "Part 2 Core Machine Learning",
+    unit: "Unit 4",
+    title: "Linear Models & Regularization",
+    question: "Shrinkage, feature scaling, and interpretable linear pace/traffic baselines.",
+    status: "planned",
+    statusLabel: "Planned",
+    to: null,
+  },
+  {
+    part: "Part 2 Core Machine Learning",
+    unit: "Unit 5",
+    title: "Logistic Classification & Calibration",
+    question: "Turning raw classifier scores into honest pit-stop and Safety Car odds.",
+    status: "planned",
+    statusLabel: "Planned",
+    to: null,
+  },
+  {
+    part: "Part 2 Core Machine Learning",
+    unit: "Unit 6",
+    title: "Decision Trees & Gradient Boosting",
+    question: "Capturing non-linear tyre-cliff effects without memorizing race noise.",
+    status: "planned",
+    statusLabel: "Planned",
+    to: null,
+  },
+  {
+    part: "Part 2 Core Machine Learning",
+    unit: "Unit 7",
+    title: "Time Series & Online State Estimation",
+    question: "Sequential Bayesian pace tracking as track conditions evolve lap by lap.",
+    status: "planned",
+    statusLabel: "Planned",
+    to: null,
+  },
+  {
+    part: "Part 3 Uncertainty & Causality",
+    unit: "Unit 8",
+    title: "Uncertainty Intervals & Coverage",
+    question: "Adaptive quantile bands that widen reliably during wet transitions.",
+    status: "planned",
+    statusLabel: "Planned",
+    to: null,
+  },
+  {
+    part: "Part 3 Uncertainty & Causality",
+    unit: "Unit 9",
+    title: "Causal Inference & Counterfactuals",
+    question: "Distinguishing passive correlations from active pit-wall interventions.",
+    status: "planned",
+    statusLabel: "Planned",
+    to: null,
+  },
+  {
+    part: "Part 3 Uncertainty & Causality",
+    unit: "Unit 10",
+    title: "Expected Value & Decisions Under Risk",
+    question: "Choosing between early undercut aggression and long-stint optionality.",
+    status: "planned",
+    statusLabel: "Planned",
+    to: null,
+  },
+  {
+    part: "Part 4 Neural Nets & RL",
+    unit: "Unit 11",
+    title: "Representation Learning & Neural Nets",
+    question: "Compact circuit and driver embeddings over multi-season telemetry.",
+    status: "planned",
+    statusLabel: "Planned",
+    to: null,
+  },
+  {
+    part: "Part 4 Neural Nets & RL",
+    unit: "Unit 12",
+    title: "Reinforcement Learning & Policies",
+    question: "Learning sequential strategy policies inside a stochastic 20-car race.",
+    status: "planned",
+    statusLabel: "Planned",
+    to: null,
+  },
+  {
+    part: "Part 5 Strategy Systems",
+    unit: "Unit 13",
+    title: "Grand Prix Pit-Wall Strategy Sandbox",
+    question: "Test live 20-car counterfactual race sweeps on 4 real Grand Prix.",
+    status: "preview",
+    statusLabel: "Preview",
+    to: "/pit-wall",
+  },
+  {
+    part: "Part 5 Strategy Systems",
+    unit: "Unit 14",
+    title: "Production ML Systems & Holdout Gates",
+    question: "Inspect out-of-sample model promotions and rejected complexity side by side.",
+    status: "preview",
+    statusLabel: "Preview",
+    to: "/pit-wall",
   },
 ];
 
@@ -243,6 +383,17 @@ const s = stylex.create({
     fontFamily: "var(--font-mono)",
     fontSize: "11px",
   },
+  badgePlanned: {
+    alignSelf: "flex-start",
+    padding: "2px 8px",
+    borderRadius: "999px",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: tokens.borderStrong,
+    color: tokens.textMuted,
+    fontFamily: "var(--font-mono)",
+    fontSize: "11px",
+  },
 });
 
 function F1PlatformGuide() {
@@ -279,6 +430,11 @@ function F1PlatformGuide() {
     return b.lap_timeline.find((f) => f.lap_number === b.decision_lap) ?? b.lap_timeline[0] ?? null;
   };
 
+  const totalRaces = () =>
+    (manifest()?.n_races_train ?? 40) +
+    (manifest()?.n_races_2025 ?? 24) +
+    (manifest()?.n_races_2026 ?? 22);
+
   return (
     <div {...stylex.attrs(s.page, isLightTheme() && lightTheme)}>
       <F1TopBar activeRoute="home" isLightTheme={isLightTheme()} onToggleTheme={toggleTheme} />
@@ -299,18 +455,17 @@ function F1PlatformGuide() {
         </div>
 
         <main {...stylex.attrs(s.overlayWrap)}>
-          <section {...stylex.attrs(s.heroCard)} aria-label="Platform orientation">
+          <section {...stylex.attrs(s.heroCard)}>
             <span {...stylex.attrs(s.eyebrow)}>
-              Interactive studio for Data Science, Machine Learning, F1 Strategy, Python and MLOps
+              Interactive Curriculum for Applied Data Science, Machine Learning &amp; Race Strategy
             </span>
             <h1 {...stylex.attrs(s.h1)}>
-              Causal F1 race strategy and ML, proven across 86 Grand Prix
+              Learn applied data science and machine learning from first principles
             </h1>
             <p {...stylex.attrs(s.lead)}>
-              Apex Wall teaches statistical forecasting, causal inference, and Monte Carlo strategy
-              decisions on real Formula 1 telemetry from 2023 to 2026. Pick your learning track
-              below, commit to a pit-wall decision before seeing the verdict, and verify strategies
-              in pure Rust/WebAssembly.
+              Apex Wall uses real Formula 1 timing loops across {totalRaces()} Grand Prix to teach
+              statistical reasoning, confounding control, calibration, and sequential decision
+              making. Pick a track, commit a prediction first, and explore live race telemetry.
             </p>
 
             <div
@@ -322,8 +477,8 @@ function F1PlatformGuide() {
                 {(track) => (
                   <button
                     type="button"
-                    {...stylex.attrs(s.trackCard, activeLens() === track.id && s.trackCardActive)}
                     aria-pressed={activeLens() === track.id ? "true" : "false"}
+                    {...stylex.attrs(s.trackCard, activeLens() === track.id && s.trackCardActive)}
                     onClick={() => selectTrack(track.id)}
                   >
                     <span {...stylex.attrs(s.trackTitle)}>{track.label}</span>
@@ -333,7 +488,10 @@ function F1PlatformGuide() {
               </For>
             </div>
 
-            <p {...stylex.attrs(s.lead)}>{currentTrack().detail}</p>
+            <p {...stylex.attrs(s.lead)} style={{ "font-size": "14.5px" }}>
+              {currentTrack().detail}
+            </p>
+
             <div {...stylex.attrs(s.ctaRow)}>
               <Link to={currentTrack().primaryRoute} {...stylex.attrs(s.primaryBtn)}>
                 {currentTrack().primaryCta}
@@ -349,86 +507,62 @@ function F1PlatformGuide() {
             <div {...stylex.attrs(s.threeColGrid)}>
               <div {...stylex.attrs(s.stepCard)}>
                 <span {...stylex.attrs(s.stepLabel)}>Step 1</span>
-                <span {...stylex.attrs(s.trackTitle)}>Decide blind on the pit wall</span>
+                <span {...stylex.attrs(s.trackTitle)}>Predict before seeing</span>
                 <span {...stylex.attrs(s.trackDesc)}>
-                  Lock in a real pit-lap choice under race pressure before counterfactual curves or
-                  historical results unlock.
+                  Make a call on raw averages or pit timing before seeing the filtered distribution
+                  or counterfactual outcome.
                 </span>
               </div>
               <div {...stylex.attrs(s.stepCard)}>
                 <span {...stylex.attrs(s.stepLabel)}>Step 2</span>
-                <span {...stylex.attrs(s.trackTitle)}>Run 20-car Monte Carlo in WASM</span>
+                <span {...stylex.attrs(s.trackTitle)}>Adjust depth anytime</span>
                 <span {...stylex.attrs(s.trackDesc)}>
-                  Sweep candidate laps and rival box aggression directly in your browser using
-                  paired Common Random Numbers and trained GBDT weights.
+                  Move seamlessly between Plain English intuition and formal statistical notation on
+                  every topic.
                 </span>
               </div>
               <div {...stylex.attrs(s.stepCard)}>
                 <span {...stylex.attrs(s.stepLabel)}>Step 3</span>
-                <span {...stylex.attrs(s.trackTitle)}>Inspect honest holdout rejections</span>
+                <span {...stylex.attrs(s.trackTitle)}>Test on held-out seasons</span>
                 <span {...stylex.attrs(s.trackDesc)}>
-                  See both promoted models (ML-1, PM2, CM1, OM1) and intentionally rejected models
-                  (DM1, ML-4) evaluated cold on 2025 and 2026 races.
+                  Compare simple baselines against gradient boosted models and inspect honest
+                  rejections when complexity fails on new seasons.
                 </span>
               </div>
             </div>
           </section>
 
-          <section
-            {...stylex.attrs(s.sectionPanel)}
-            aria-label="Curriculum and companion observatory"
-          >
-            <h2 {...stylex.attrs(s.sectionHeading)}>Modules, benchmarks, and companion lab</h2>
+          <section {...stylex.attrs(s.sectionPanel)} aria-label="14-Unit Curriculum Roadmap">
+            <h2 {...stylex.attrs(s.sectionHeading)}>
+              Complete 14-Unit Applied Data Science &amp; ML Curriculum
+            </h2>
+            <p {...stylex.attrs(s.trackDesc)}>
+              Begin with Unit 1 to build clean intuition around noisy telemetry, preview live
+              strategy evaluation on the Pit Wall, or explore all fourteen units across Parts 1 to
+              5.
+            </p>
             <div {...stylex.attrs(s.threeColGrid)}>
-              <article {...stylex.attrs(s.stepCard)}>
-                <span {...stylex.attrs(s.badgeLive)}>Lab 1 | Live now</span>
-                <span {...stylex.attrs(s.trackTitle)}>Five-Module Causal Strategy Studio</span>
-                <span {...stylex.attrs(s.trackDesc)}>
-                  Covers causal timestamps, fuel vs rubber degradation, Platt calibration, rejected
-                  promotion gates, and CRN rollouts with Plain English and Engineer views.
-                </span>
-                <div {...stylex.attrs(s.ctaRow)}>
-                  <Link to="/labs/pit-strategy" {...stylex.attrs(s.ghostBtn)}>
-                    Open Lab 1
-                  </Link>
-                </div>
-              </article>
-
-              <article {...stylex.attrs(s.stepCard)}>
-                <span {...stylex.attrs(s.badgeLive)}>4 Grand Prix | Live</span>
-                <span {...stylex.attrs(s.trackTitle)}>Open Pit Wall Sandbox</span>
-                <span {...stylex.attrs(s.trackDesc)}>
-                  Inspect 2025 Bahrain, 2025 Silverstone, 2026 Madring, and 2026 Mexico City across{" "}
-                  {(manifest()?.n_races_train ?? 40) +
-                    (manifest()?.n_races_2025 ?? 24) +
-                    (manifest()?.n_races_2026 ?? 22)}{" "}
-                  evaluated races.
-                </span>
-                <div {...stylex.attrs(s.ctaRow)}>
-                  <Link to="/pit-wall" {...stylex.attrs(s.ghostBtn)}>
-                    Open Pit Wall
-                  </Link>
-                </div>
-              </article>
-
-              <article {...stylex.attrs(s.stepCard)}>
-                <span {...stylex.attrs(s.badgeLive)}>Sibling repo | Live</span>
-                <span {...stylex.attrs(s.trackTitle)}>Principia Observatory (Space & Physics)</span>
-                <span {...stylex.attrs(s.trackDesc)}>
-                  Compares F1 online Kalman pace filters against nonlinear orbital Extended Kalman
-                  Filters, horizon blackouts, and Hohmann transfers.
-                </span>
-                <div {...stylex.attrs(s.ctaRow)}>
-                  <a
-                    href="https://github.com/mattpjohnston/space-physics-lab"
-                    target="_blank"
-                    rel="noreferrer"
-                    {...stylex.attrs(s.ghostBtn)}
-                  >
-                    View space-physics-lab repo
-                  </a>
-                </div>
-              </article>
+              <For each={CURRICULUM_UNITS}>
+                {(item) => (
+                  <article {...stylex.attrs(s.stepCard)}>
+                    <span
+                      {...stylex.attrs(item.status === "planned" ? s.badgePlanned : s.badgeLive)}
+                    >
+                      {item.unit} | {item.statusLabel}
+                    </span>
+                    <span {...stylex.attrs(s.stepLabel)}>{item.part}</span>
+                    <span {...stylex.attrs(s.trackTitle)}>{item.title}</span>
+                    <span {...stylex.attrs(s.trackDesc)}>{item.question}</span>
+                    {item.to ? (
+                      <div {...stylex.attrs(s.ctaRow)}>
+                        <Link to={item.to} {...stylex.attrs(s.ghostBtn)}>
+                          {item.status === "live" ? `Open ${item.unit}` : "Preview in Pit Wall"}
+                        </Link>
+                      </div>
+                    ) : null}
+                  </article>
+                )}
+              </For>
             </div>
           </section>
         </main>

@@ -201,7 +201,7 @@ export function LiveWasmSandbox(props: LiveWasmSandboxProps) {
     };
     worker.onerror = (err) => {
       setRunning(false);
-      setErrorMsg(err.message || "WASM Worker error");
+      setErrorMsg(err.message || "Simulation failed to initialize");
     };
     workerRef = worker;
 
@@ -264,22 +264,20 @@ export function LiveWasmSandbox(props: LiveWasmSandboxProps) {
         <section
           id="live-wasm-sandbox"
           {...stylex.attrs(styles.box)}
-          aria-label="Live Rust WASM simulator"
+          aria-label="Live 20-car race strategy simulator"
         >
           <div {...stylex.attrs(styles.headRow)}>
             <div>
-              <h4 {...stylex.attrs(styles.title)}>
-                Live in-browser Rust/WASM 20-car Monte Carlo sandbox
-              </h4>
+              <h4 {...stylex.attrs(styles.title)}>Live 20-car Monte Carlo race simulator</h4>
               <p {...stylex.attrs(styles.subtitle)}>
-                Runs coupled 20-car counterfactual rollouts inside a dedicated Web Worker on this
-                race&apos;s causal Lap {grid().decision_lap} grid.
+                Simulates coupled 20-car strategy outcomes starting strictly from the Lap{" "}
+                {grid().decision_lap} race order.
               </p>
             </div>
             <span id="wasm-latency" {...stylex.attrs(styles.latencyBadge)}>
               {elapsedMs() !== null
-                ? `Rust/WASM | ${elapsedMs()!.toFixed(1)} ms | ${rollouts()} rollouts`
-                : "Rust/WASM | Ready"}
+                ? `${elapsedMs()!.toFixed(0)} ms | ${rollouts()} simulated races`
+                : "Simulator ready"}
             </span>
           </div>
 
@@ -377,7 +375,7 @@ export function LiveWasmSandbox(props: LiveWasmSandboxProps) {
               onClick={runLiveSweep}
               disabled={running()}
             >
-              {running() ? "Simulating in Rust/WASM..." : "Run live Rust/WASM sweep"}
+              {running() ? "Simulating race futures..." : "Run strategy simulation"}
             </button>
             <Show when={errorMsg()}>
               {(err) => <span {...stylex.attrs(styles.statusText)}>Error: {err()}</span>}
@@ -389,7 +387,7 @@ export function LiveWasmSandbox(props: LiveWasmSandboxProps) {
               <div id="wasm-results" {...stylex.attrs(styles.resultsGrid)}>
                 <div {...stylex.attrs(styles.miniCard)}>
                   <strong style={{ "font-size": "13px" }}>
-                    Live CRN Pit-Window Curve ({curve().driver_code} | Best L
+                    Projected Pit-Window Curve ({curve().driver_code} | Best L
                     {curve().best_pit_lap ?? "-"}, {curve().best_expected_points.toFixed(2)} E[pts])
                   </strong>
                   <For each={curve().options}>

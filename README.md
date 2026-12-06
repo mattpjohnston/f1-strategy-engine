@@ -13,7 +13,7 @@ The `f1strat` library keeps an acyclic one-level domain package layout so the ca
 - `src/f1strat/sim/` holds counterfactual tools: `grid.py`, `sim20.py` (coupled 20-car Monte Carlo simulator enforcing FIA dry 2-compound rules, correlated tyre noise, and CRN variance reduction), `rust_accel.py`, `undercut.py`, and `replay.py`.
 - `crates/f1strat-sim-core/` is a single dual-target Rust crate compiling both to native Python via `PyO3` + `maturin` (`--features python`) and to WebAssembly via `wasm-bindgen` (`--features wasm`, ChaCha8 CRN), evaluating exported GBDT/logistic weights directly in `models.rs`.
 - `mlops/databricks/` holds medallion silver/gold sanitizers and `src/promotion_gate.py`, reading real 86-race evaluation outputs and automatically promoting passing candidates while rejecting models that fail unseen holdouts.
-- `web/` holds the **Apex Wall** UI built with **TanStack Start (`2.0-rc`) + Solid 2.0 + StyleX + Three.js `WebGPURenderer` (TSL)** organized around three routes: `/` (Platform Guide & Learning Track Orientation), `/labs/pit-strategy` (Predict-before-seeing 5-module studio with `Plain English` / `Engineer` toggle and native `popover="auto"` glossary), and `/pit-wall` (Grand Prix Pit Wall with 3D circuit stage, Live Rust/WASM Simulator, and 86-Race Evidence Ledger).
+- `web/` holds the **Apex Wall** UI built with **TanStack Start (`2.0-rc`) + Solid 2.0 + StyleX + Three.js `WebGPURenderer` (TSL)** organized around three routes: `/` (Platform Guide & 14-Unit Curriculum Map), `/labs/signals-and-noise` (Unit 1 interactive telemetry studio on 2025 Bahrain laps with `Plain English` / `Engineer` toggle and native `popover="auto"` glossary), and `/pit-wall` (Grand Prix Pit Wall with 3D circuit stage, Live Rust/WASM Simulator, and 86-Race Evidence Ledger).
 
 ## Measured 86-race out-of-sample benchmark
 
@@ -45,8 +45,9 @@ uv run maturin develop --release --manifest-path crates/f1strat-sim-core/Cargo.t
 cargo build --manifest-path crates/f1strat-sim-core/Cargo.toml --target wasm32-unknown-unknown --release --features wasm
 wasm-bindgen --target web --out-dir web/src/wasm crates/f1strat-sim-core/target/wasm32-unknown-unknown/release/f1strat_sim_core.wasm
 
-# 3. Export derived case-study bundles and trained Rust models into web/public/bundles
+# 3. Export derived case-study bundles, Unit 1 telemetry, and trained Rust models into web/public/bundles
 PYTHONPATH=src uv run python -m f1strat.eval export --all-cached --bundle-dir web/public/bundles --n-rollouts 600
+PYTHONPATH=src uv run python scripts/export_unit1_telemetry.py
 
 # 4. Web checks (TanStack Start + Solid 2.0 + StyleX + Three.js WebGPU) & Playwright e2e
 cd web && pnpm run format:check && pnpm run lint && pnpm run build && pnpm run typecheck && pnpm run test
