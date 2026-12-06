@@ -19,8 +19,14 @@ from sklearn.preprocessing import StandardScaler
 from threadpoolctl import threadpool_limits
 
 from f1strat.data import DRY_COMPOUNDS, RaceData
+from f1strat.metrics import (
+    brier_score,
+    cluster_bootstrap_binary_diff,
+    cluster_bootstrap_multiclass_diff,
+    log_loss_score,
+    multiclass_loss_vectors,
+)
 from f1strat.models import HierarchicalOnlineForecaster, PriorParams
-from f1strat.undercut import brier_score, log_loss_score
 
 DryCompound = Literal["SOFT", "MEDIUM", "HARD"]
 DRY_COMPOUND_CLASSES: tuple[DryCompound, ...] = ("SOFT", "MEDIUM", "HARD")
@@ -765,7 +771,7 @@ def _fit_compound_temperature_calibrator(train_rows: list[PitHazardRow]) -> floa
 
     def _mc_nll(temp: float) -> float:
         scaled = _apply_temperature_scaling(p_oof, temp)
-        ll_vec, _ = _multiclass_loss_vectors(y_oof, scaled)
+        ll_vec, _ = multiclass_loss_vectors(y_oof, scaled)
         return float(np.mean(ll_vec))
 
     opt = minimize_scalar(_mc_nll, bounds=(0.5, 4.0), method="bounded")
@@ -907,119 +913,14 @@ def _score_binary(y: np.ndarray, p: np.ndarray) -> dict[str, float]:
     }
 
 
-def _bootstrap_metric_diff(
-    rows: list[PitHazardRow],
-    y: np.ndarray,
-    p_a: np.ndarray,
-    p_b: np.ndarray,
-    n_boot: int = 1000,
-    seed: int = 19,
-) -> dict[str, float]:
-    """Stint-clustered bootstrap CI for (model_a - model_b) on logloss and brier."""
-    clusters: dict[str, list[int]] = {}
-    for idx, r in enumerate(rows):
-        clusters.setdefault(r.stint_key, []).append(idx)
-    c_indices = list(clusters.values())
-    m = len(c_indices)
-    rng = np.random.default_rng(seed)
-
-    pa_c = np.clip(p_a, 1e-6, 1.0 - 1e-6)
-    pb_c = np.clip(p_b, 1e-6, 1.0 - 1e-6)
-    ll_diff_vec = -(y * np.log(pa_c) + (1.0 - y) * np.log(1.0 - pa_c)) + (
-        y * np.log(pb_c) + (1.0 - y) * np.log(1.0 - pb_c)
-    )
-    br_diff_vec = (pa_c - y) ** 2 - (pb_c - y) ** 2
-
-    c_ll = np.array([float(np.sum(ll_diff_vec[ix])) for ix in c_indices])
-    c_br = np.array([float(np.sum(br_diff_vec[ix])) for ix in c_indices])
-    c_n = np.array([float(len(ix)) for ix in c_indices])
-
-    ll_boots = np.empty(n_boot)
-    br_boots = np.empty(n_boot)
-    for b in range(n_boot):
-        draw = rng.integers(0, m, size=m)
-        denom = float(np.sum(c_n[draw]))
-        ll_boots[b] = float(np.sum(c_ll[draw]) / denom)
-        br_boots[b] = float(np.sum(c_br[draw]) / denom)
-
-    return {
-        "logloss_diff": float(np.mean(ll_diff_vec)),
-        "logloss_ci95_lo": float(np.percentile(ll_boots, 2.5)),
-        "logloss_ci95_hi": float(np.percentile(ll_boots, 97.5)),
-        "brier_diff": float(np.mean(br_diff_vec)),
-        "brier_ci95_lo": float(np.percentile(br_boots, 2.5)),
-        "brier_ci95_hi": float(np.percentile(br_boots, 97.5)),
-        "n_clusters": float(m),
-    }
-
-
-def _multiclass_loss_vectors(
-    y_true: np.ndarray,
-    probs: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
-    probs_c = np.clip(probs, 1e-6, 1.0 - 1e-6)
-    probs_c = probs_c / probs_c.sum(axis=1, keepdims=True)
-    n = len(y_true)
-    row_idx = np.arange(n)
-    ll_vec = -np.log(probs_c[row_idx, y_true])
-    one_hot = np.zeros_like(probs_c)
-    one_hot[row_idx, y_true] = 1.0
-    brier_vec = np.sum((probs_c - one_hot) ** 2, axis=1)
-    return ll_vec, brier_vec
-
-
 def _score_multiclass(y_true: np.ndarray, probs: np.ndarray) -> dict[str, float]:
-    ll_vec, brier_vec = _multiclass_loss_vectors(y_true, probs)
+    ll_vec, brier_vec = multiclass_loss_vectors(y_true, probs)
     preds = np.argmax(probs, axis=1)
     return {
         "n": float(len(y_true)),
         "logloss": float(np.mean(ll_vec)),
         "brier": float(np.mean(brier_vec)),
         "top1_accuracy": float(np.mean(preds == y_true)),
-    }
-
-
-def _bootstrap_multiclass_diff(
-    rows: list[PitHazardRow],
-    y_true: np.ndarray,
-    probs_a: np.ndarray,
-    probs_b: np.ndarray,
-    n_boot: int = 1000,
-    seed: int = 19,
-) -> dict[str, float]:
-    """Stint-clustered 95% bootstrap CI for (model_a - model_b) on multi-class LogLoss & Brier."""
-    clusters: dict[str, list[int]] = {}
-    for idx, r in enumerate(rows):
-        clusters.setdefault(r.stint_key, []).append(idx)
-    c_indices = list(clusters.values())
-    m = len(c_indices)
-    rng = np.random.default_rng(seed)
-
-    ll_a, br_a = _multiclass_loss_vectors(y_true, probs_a)
-    ll_b, br_b = _multiclass_loss_vectors(y_true, probs_b)
-    ll_diff_vec = ll_a - ll_b
-    br_diff_vec = br_a - br_b
-
-    c_ll = np.array([float(np.sum(ll_diff_vec[ix])) for ix in c_indices], dtype=float)
-    c_br = np.array([float(np.sum(br_diff_vec[ix])) for ix in c_indices], dtype=float)
-    c_n = np.array([float(len(ix)) for ix in c_indices], dtype=float)
-
-    ll_boots = np.empty(n_boot, dtype=float)
-    br_boots = np.empty(n_boot, dtype=float)
-    for b in range(n_boot):
-        draw = rng.integers(0, m, size=m)
-        denom = float(np.sum(c_n[draw]))
-        ll_boots[b] = float(np.sum(c_ll[draw]) / denom)
-        br_boots[b] = float(np.sum(c_br[draw]) / denom)
-
-    return {
-        "logloss_diff": float(np.mean(ll_diff_vec)),
-        "logloss_ci95_lo": float(np.percentile(ll_boots, 2.5)),
-        "logloss_ci95_hi": float(np.percentile(ll_boots, 97.5)),
-        "brier_diff": float(np.mean(br_diff_vec)),
-        "brier_ci95_lo": float(np.percentile(br_boots, 2.5)),
-        "brier_ci95_hi": float(np.percentile(br_boots, 97.5)),
-        "n_clusters": float(m),
     }
 
 
@@ -1032,7 +933,7 @@ def _neg_multiclass_log_loss_scorer(
         np.asarray(estimator.predict_proba(x), dtype=float),
         np.asarray(estimator.classes_, dtype=int),
     )
-    ll_vec, _ = _multiclass_loss_vectors(np.asarray(y, dtype=int), probs)
+    ll_vec, _ = multiclass_loss_vectors(np.asarray(y, dtype=int), probs)
     return -float(np.mean(ll_vec))
 
 
@@ -1076,13 +977,14 @@ def run_pit_policy_spike(
             reverse=True,
         )[:8]
 
+        stint_keys = [r.stint_key for r in te_rows]
         splits_out[sp_name] = {
             "BaseRate": _score_binary(y_te, p_base),
             "PB0_SimpleLogistic": _score_binary(y_te, p_pb0),
             "PM1_OwnCarGBDT": _score_binary(y_te, p_pm1),
             "PM2_MultiAgentGBDT": _score_binary(y_te, p_pm2),
-            "boot_pm2_minus_pb0": _bootstrap_metric_diff(te_rows, y_te, p_pm2, p_pb0),
-            "boot_pm2_minus_pm1": _bootstrap_metric_diff(te_rows, y_te, p_pm2, p_pm1),
+            "boot_pm2_minus_pb0": cluster_bootstrap_binary_diff(stint_keys, y_te, p_pm2, p_pb0),
+            "boot_pm2_minus_pm1": cluster_bootstrap_binary_diff(stint_keys, y_te, p_pm2, p_pm1),
             "top_features_pr_auc_drop": [
                 {"feature": name, "pr_auc_drop": round(val, 4)} for name, val in top_feats
             ],
@@ -1150,15 +1052,18 @@ def evaluate_compound_choice_benchmark(
             reverse=True,
         )
 
+        dry_stint_keys = [r.stint_key for r in te_dry_pits]
         splits_out[sp_name] = {
             "n_dry_pits": len(te_dry_pits),
             "BaseRate": _score_multiclass(y_te, p_base),
             "CB0_CompoundRuleLogistic": _score_multiclass(y_te, p_cb0),
             "CM1_CompoundGBDT": _score_multiclass(y_te, p_cm1),
             "CM1_CompoundGBDT_RuleEnforced": _score_multiclass(y_te, p_cm1_rule),
-            "boot_cm1_minus_cb0": _bootstrap_multiclass_diff(te_dry_pits, y_te, p_cm1, p_cb0),
-            "boot_cm1_rule_minus_cb0": _bootstrap_multiclass_diff(
-                te_dry_pits, y_te, p_cm1_rule, p_cb0
+            "boot_cm1_minus_cb0": cluster_bootstrap_multiclass_diff(
+                dry_stint_keys, y_te, p_cm1, p_cb0
+            ),
+            "boot_cm1_rule_minus_cb0": cluster_bootstrap_multiclass_diff(
+                dry_stint_keys, y_te, p_cm1_rule, p_cb0
             ),
             "permutation_importance_logloss_increase": [
                 {"feature": name, "logloss_increase": round(val, 5)} for name, val in top_feats

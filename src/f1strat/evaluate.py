@@ -4,14 +4,21 @@ from __future__ import annotations
 
 import json
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
-from scipy.stats import norm
 
 from f1strat.data import DRY_COMPOUNDS, RaceData, load_race
 from f1strat.manifest import RACES, SplitName
+from f1strat.metrics import (
+    HORIZONS,
+    ScoredPoint,
+    brier_score,
+    cluster_bootstrap_diff,
+    log_loss_score,
+    summarize_points,
+)
 from f1strat.models import (
     CausalForecaster,
     FuelPersistenceForecaster,
@@ -23,43 +30,12 @@ from f1strat.models import (
 from f1strat.replay import run_causal_case_study
 from f1strat.undercut import (
     UndercutCase,
-    brier_score,
     extract_and_score_undercut_cases,
     fit_logistic,
-    log_loss_score,
 )
 
 DEFAULT_DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 DEFAULT_OUT_DIR = Path(__file__).resolve().parents[2] / "outputs"
-HORIZONS: tuple[int, ...] = (1, 3, 5, 10)
-
-
-def gaussian_crps(y: np.ndarray, mu: np.ndarray, sigma: np.ndarray) -> np.ndarray:
-    z = (y - mu) / np.maximum(sigma, 1e-6)
-    return sigma * (z * (2.0 * norm.cdf(z) - 1.0) + 2.0 * norm.pdf(z) - 1.0 / np.sqrt(np.pi))
-
-
-def gaussian_nll(y: np.ndarray, mu: np.ndarray, sigma: np.ndarray) -> np.ndarray:
-    s = np.maximum(sigma, 1e-6)
-    return 0.5 * np.log(2.0 * np.pi * s * s) + 0.5 * ((y - mu) / s) ** 2
-
-
-@dataclass
-class ScoredPoint:
-    race_label: str
-    circuit: str
-    year: int
-    split: str
-    driver_code: str
-    compound: str
-    stint_lap: int
-    stint_key: str
-    horizon: int
-    actual: float
-    pred_mean: float
-    pred_std: float
-    has_rain: bool
-    is_dry_compound: bool
 
 
 def evaluate_pace_models(
@@ -157,92 +133,6 @@ def evaluate_pace_models(
                     )
 
     return single_results, cum_results
-
-
-def summarize_points(pts: list[ScoredPoint]) -> dict[str, float]:
-    if not pts:
-        return {"n": 0.0}
-    y = np.array([p.actual for p in pts], dtype=float)
-    mu = np.array([p.pred_mean for p in pts], dtype=float)
-    sd = np.array([p.pred_std for p in pts], dtype=float)
-    err = y - mu
-    abs_err = np.abs(err)
-    return {
-        "n": float(len(pts)),
-        "mae": float(np.mean(abs_err)),
-        "rmse": float(np.sqrt(np.mean(err * err))),
-        "bias": float(np.mean(err)),
-        "crps": float(np.mean(gaussian_crps(y, mu, sd))),
-        "nll": float(np.mean(gaussian_nll(y, mu, sd))),
-        "cov80": float(np.mean(abs_err <= 1.28155 * sd)),
-        "cov90": float(np.mean(abs_err <= 1.64485 * sd)),
-        "mean_std": float(np.mean(sd)),
-    }
-
-
-def cluster_bootstrap_diff(
-    pts_a: list[ScoredPoint],
-    pts_b: list[ScoredPoint],
-    metric: str = "mae",
-    n_boot: int = 1000,
-    seed: int = 7,
-) -> dict[str, float]:
-    """Stint-clustered paired bootstrap CI for (model_a - model_b); negative = model_a better."""
-    # Align by exact (race_label, driver_code, stint_key, stint_lap, horizon)
-    map_b = {(p.race_label, p.driver_code, p.stint_key, p.stint_lap, p.horizon): p for p in pts_b}
-    by_cluster: dict[str, list[float]] = {}
-    for pa in pts_a:
-        key = (pa.race_label, pa.driver_code, pa.stint_key, pa.stint_lap, pa.horizon)
-        pb = map_b.get(key)
-        if pb is None:
-            continue
-        if metric == "mae":
-            diff = abs(pa.actual - pa.pred_mean) - abs(pb.actual - pb.pred_mean)
-        elif metric == "crps":
-            ca = float(
-                gaussian_crps(
-                    np.array([pa.actual]), np.array([pa.pred_mean]), np.array([pa.pred_std])
-                )[0]
-            )
-            cb = float(
-                gaussian_crps(
-                    np.array([pb.actual]), np.array([pb.pred_mean]), np.array([pb.pred_std])
-                )[0]
-            )
-            diff = ca - cb
-        else:
-            na = float(
-                gaussian_nll(
-                    np.array([pa.actual]), np.array([pa.pred_mean]), np.array([pa.pred_std])
-                )[0]
-            )
-            nb = float(
-                gaussian_nll(
-                    np.array([pb.actual]), np.array([pb.pred_mean]), np.array([pb.pred_std])
-                )[0]
-            )
-            diff = na - nb
-        by_cluster.setdefault(pa.stint_key, []).append(diff)
-
-    clusters = list(by_cluster.values())
-    if not clusters:
-        return {"mean_diff": 0.0, "ci95_lo": 0.0, "ci95_hi": 0.0, "n_clusters": 0.0}
-
-    rng = np.random.default_rng(seed)
-    c_sums = np.array([sum(c) for c in clusters], dtype=float)
-    c_lens = np.array([len(c) for c in clusters], dtype=float)
-    obs = float(c_sums.sum() / c_lens.sum())
-    boots = np.empty(n_boot, dtype=float)
-    m = len(clusters)
-    for b in range(n_boot):
-        idx = rng.integers(0, m, size=m)
-        boots[b] = float(c_sums[idx].sum() / c_lens[idx].sum())
-    return {
-        "mean_diff": obs,
-        "ci95_lo": float(np.percentile(boots, 2.5)),
-        "ci95_hi": float(np.percentile(boots, 97.5)),
-        "n_clusters": float(m),
-    }
 
 
 def evaluate_undercuts(

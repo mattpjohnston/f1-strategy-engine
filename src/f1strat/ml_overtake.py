@@ -15,8 +15,13 @@ from sklearn.preprocessing import StandardScaler
 from threadpoolctl import threadpool_limits
 
 from f1strat.data import LapRecord, RaceData
+from f1strat.metrics import (
+    brier_score,
+    cluster_bootstrap_binary_diff,
+    cluster_bootstrap_regression_diff,
+    log_loss_score,
+)
 from f1strat.models import HierarchicalOnlineForecaster, PriorParams
-from f1strat.undercut import brier_score, log_loss_score
 
 BATTLE_FEATURE_NAMES: tuple[str, ...] = (
     "gap_start_s",
@@ -487,41 +492,14 @@ def bootstrap_pass_diff(
     seed: int = 19,
 ) -> dict[str, float]:
     """Pair-clustered 95% bootstrap CI for (model_a - model_b) on LogLoss and Brier."""
-    clusters: dict[str, list[int]] = {}
-    for idx, obs in enumerate(observations):
-        clusters.setdefault(obs.pair_cluster_key, []).append(idx)
-    c_indices = list(clusters.values())
-    m = len(c_indices)
-    rng = np.random.default_rng(seed)
-
-    pa_c = np.clip(p_a, 1e-6, 1.0 - 1e-6)
-    pb_c = np.clip(p_b, 1e-6, 1.0 - 1e-6)
-    ll_diff = -(y_true * np.log(pa_c) + (1.0 - y_true) * np.log(1.0 - pa_c)) + (
-        y_true * np.log(pb_c) + (1.0 - y_true) * np.log(1.0 - pb_c)
+    return cluster_bootstrap_binary_diff(
+        [obs.pair_cluster_key for obs in observations],
+        y_true,
+        p_a,
+        p_b,
+        n_boot=n_boot,
+        seed=seed,
     )
-    br_diff = (pa_c - y_true) ** 2 - (pb_c - y_true) ** 2
-
-    c_ll = np.array([float(np.sum(ll_diff[ix])) for ix in c_indices], dtype=float)
-    c_br = np.array([float(np.sum(br_diff[ix])) for ix in c_indices], dtype=float)
-    c_n = np.array([float(len(ix)) for ix in c_indices], dtype=float)
-
-    ll_boots = np.empty(n_boot, dtype=float)
-    br_boots = np.empty(n_boot, dtype=float)
-    for b in range(n_boot):
-        draw = rng.integers(0, m, size=m)
-        denom = float(np.sum(c_n[draw]))
-        ll_boots[b] = float(np.sum(c_ll[draw]) / denom)
-        br_boots[b] = float(np.sum(c_br[draw]) / denom)
-
-    return {
-        "logloss_diff": float(np.mean(ll_diff)),
-        "logloss_ci95_lo": float(np.percentile(ll_boots, 2.5)),
-        "logloss_ci95_hi": float(np.percentile(ll_boots, 97.5)),
-        "brier_diff": float(np.mean(br_diff)),
-        "brier_ci95_lo": float(np.percentile(br_boots, 2.5)),
-        "brier_ci95_hi": float(np.percentile(br_boots, 97.5)),
-        "n_clusters": float(m),
-    }
 
 
 def bootstrap_delay_diff(
@@ -533,41 +511,14 @@ def bootstrap_delay_diff(
     seed: int = 19,
 ) -> dict[str, float]:
     """Pair-clustered 95% bootstrap CI for (model_a - model_b) on MAE and RMSE."""
-    clusters: dict[str, list[int]] = {}
-    for idx, obs in enumerate(observations):
-        clusters.setdefault(obs.pair_cluster_key, []).append(idx)
-    c_indices = list(clusters.values())
-    m = len(c_indices)
-    rng = np.random.default_rng(seed)
-
-    ae_diff = np.abs(pred_a - y_true) - np.abs(pred_b - y_true)
-    se_a = (pred_a - y_true) ** 2
-    se_b = (pred_b - y_true) ** 2
-
-    c_ae = np.array([float(np.sum(ae_diff[ix])) for ix in c_indices], dtype=float)
-    c_sea = np.array([float(np.sum(se_a[ix])) for ix in c_indices], dtype=float)
-    c_seb = np.array([float(np.sum(se_b[ix])) for ix in c_indices], dtype=float)
-    c_n = np.array([float(len(ix)) for ix in c_indices], dtype=float)
-
-    mae_boots = np.empty(n_boot, dtype=float)
-    rmse_boots = np.empty(n_boot, dtype=float)
-    for b in range(n_boot):
-        draw = rng.integers(0, m, size=m)
-        denom = float(np.sum(c_n[draw]))
-        mae_boots[b] = float(np.sum(c_ae[draw]) / denom)
-        rmse_a_b = float(np.sqrt(np.sum(c_sea[draw]) / denom))
-        rmse_b_b = float(np.sqrt(np.sum(c_seb[draw]) / denom))
-        rmse_boots[b] = rmse_a_b - rmse_b_b
-
-    return {
-        "mae_diff": float(np.mean(ae_diff)),
-        "mae_ci95_lo": float(np.percentile(mae_boots, 2.5)),
-        "mae_ci95_hi": float(np.percentile(mae_boots, 97.5)),
-        "rmse_diff": float(np.sqrt(np.mean(se_a)) - np.sqrt(np.mean(se_b))),
-        "rmse_ci95_lo": float(np.percentile(rmse_boots, 2.5)),
-        "rmse_ci95_hi": float(np.percentile(rmse_boots, 97.5)),
-        "n_clusters": float(m),
-    }
+    return cluster_bootstrap_regression_diff(
+        [obs.pair_cluster_key for obs in observations],
+        y_true,
+        pred_a,
+        pred_b,
+        n_boot=n_boot,
+        seed=seed,
+    )
 
 
 def evaluate_overtake_benchmark(

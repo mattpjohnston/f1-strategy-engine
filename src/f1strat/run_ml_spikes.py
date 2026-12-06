@@ -8,8 +8,9 @@ import sys
 from typing import cast
 
 from f1strat.data import RaceData, load_race
-from f1strat.evaluate import DEFAULT_DATA_DIR, DEFAULT_OUT_DIR, HORIZONS, summarize_points
+from f1strat.evaluate import DEFAULT_DATA_DIR, DEFAULT_OUT_DIR
 from f1strat.manifest import RACES, SplitName, discover_cached_races
+from f1strat.metrics import HORIZONS, summarize_points
 from f1strat.ml_pace import evaluate_hybrid_pace, fit_hybrid_residual_models, summarize_spike_a
 from f1strat.ml_pit_policy import run_pit_policy_spike
 from f1strat.models import fit_priors

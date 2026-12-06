@@ -288,12 +288,3 @@ def fit_logistic(x: np.ndarray, y: np.ndarray, l2: float = 1.0) -> LogisticModel
 
     res = minimize(loss, np.zeros(d + 1), method="BFGS")
     return LogisticModel(weights=res.x[:d], bias=float(res.x[d]), means=means, stds=stds)
-
-
-def brier_score(y_true: np.ndarray, probs: np.ndarray) -> float:
-    return float(np.mean((probs - y_true) ** 2))
-
-
-def log_loss_score(y_true: np.ndarray, probs: np.ndarray) -> float:
-    p = np.clip(probs, 1e-6, 1.0 - 1e-6)
-    return float(-np.mean(y_true * np.log(p) + (1.0 - y_true) * np.log(1.0 - p)))

@@ -27,7 +27,7 @@ from f1strat.events import (
     WeatherEvent,
     build_event_stream,
 )
-from f1strat.undercut import brier_score, log_loss_score
+from f1strat.metrics import brier_score, cluster_bootstrap_binary_diff, log_loss_score
 
 SC_FEATURE_NAMES: tuple[str, ...] = (
     "lap_number",
@@ -548,51 +548,14 @@ def bootstrap_sc_diff(
     seed: int = 19,
 ) -> dict[str, float]:
     """Race-clustered 95% bootstrap CI for (model_a - model_b) on LogLoss and Brier."""
-    clusters: dict[str, list[int]] = {}
-    for idx, obs in enumerate(observations):
-        clusters.setdefault(obs.race_label, []).append(idx)
-    c_indices = list(clusters.values())
-    m = len(c_indices)
-    if m == 0:
-        return {
-            "logloss_diff": 0.0,
-            "logloss_ci95_lo": 0.0,
-            "logloss_ci95_hi": 0.0,
-            "brier_diff": 0.0,
-            "brier_ci95_lo": 0.0,
-            "brier_ci95_hi": 0.0,
-            "n_clusters": 0.0,
-        }
-
-    rng = np.random.default_rng(seed)
-    pa_c = np.clip(p_a, 1e-6, 1.0 - 1e-6)
-    pb_c = np.clip(p_b, 1e-6, 1.0 - 1e-6)
-    ll_diff = -(y_true * np.log(pa_c) + (1.0 - y_true) * np.log(1.0 - pa_c)) + (
-        y_true * np.log(pb_c) + (1.0 - y_true) * np.log(1.0 - pb_c)
+    return cluster_bootstrap_binary_diff(
+        [obs.race_label for obs in observations],
+        y_true,
+        p_a,
+        p_b,
+        n_boot=n_boot,
+        seed=seed,
     )
-    br_diff = (pa_c - y_true) ** 2 - (pb_c - y_true) ** 2
-
-    c_ll = np.array([float(np.sum(ll_diff[ix])) for ix in c_indices], dtype=float)
-    c_br = np.array([float(np.sum(br_diff[ix])) for ix in c_indices], dtype=float)
-    c_n = np.array([float(len(ix)) for ix in c_indices], dtype=float)
-
-    ll_boots = np.empty(n_boot, dtype=float)
-    br_boots = np.empty(n_boot, dtype=float)
-    for b in range(n_boot):
-        draw = rng.integers(0, m, size=m)
-        denom = float(np.sum(c_n[draw]))
-        ll_boots[b] = float(np.sum(c_ll[draw]) / denom)
-        br_boots[b] = float(np.sum(c_br[draw]) / denom)
-
-    return {
-        "logloss_diff": float(np.mean(ll_diff)),
-        "logloss_ci95_lo": float(np.percentile(ll_boots, 2.5)),
-        "logloss_ci95_hi": float(np.percentile(ll_boots, 97.5)),
-        "brier_diff": float(np.mean(br_diff)),
-        "brier_ci95_lo": float(np.percentile(br_boots, 2.5)),
-        "brier_ci95_hi": float(np.percentile(br_boots, 97.5)),
-        "n_clusters": float(m),
-    }
 
 
 def evaluate_sc_hazard_benchmark(

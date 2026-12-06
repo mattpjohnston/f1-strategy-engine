@@ -11,7 +11,7 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 from threadpoolctl import threadpool_limits
 
 from f1strat.data import LapRecord, RaceData
-from f1strat.evaluate import HORIZONS, ScoredPoint, cluster_bootstrap_diff, summarize_points
+from f1strat.metrics import HORIZONS, ScoredPoint, cluster_bootstrap_diff, summarize_points
 from f1strat.models import HierarchicalOnlineForecaster, PoolingMode, PriorParams
 
 COMPOUND_TO_ID: dict[str, float] = {
