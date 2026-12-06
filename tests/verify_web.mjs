@@ -106,9 +106,35 @@ try {
     failedRequests.push(`${req.url()} (${req.failure()?.errorText})`)
   );
 
+  // 1. Story Monograph home (/): full-bleed 3D floodlit stage + Learn chapters + WASM PF check
   await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "networkidle" });
-  await page.waitForSelector("#timing-body tr");
+  await page.waitForSelector("#hero-stage");
   await page.waitForSelector("#renderer-badge");
+  await page.waitForFunction(
+    () => !document.getElementById("renderer-badge")?.textContent?.includes("Initializing"),
+    { timeout: 10000 }
+  );
+  await page.waitForTimeout(350);
+  const learnCount = await page.locator("#learn-chapters > section[data-learn-chapter]").count();
+
+  // Commit blind Pit-Wall decision + verify in Rust/WASM inside Story Studio
+  await page.locator("#pit-wall-scenarios button").nth(4).click();
+  await page.waitForSelector("#pf-verdict-box", { timeout: 6000 });
+  await page.click("#btn-verify-learn-wasm");
+  await page.waitForSelector("#learn-wasm-results", { timeout: 10000 });
+
+  // Mobile 390px overflow check on Monograph
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(200);
+  const mobileOverflow = await page.evaluate(() => ({
+    scrollW: document.documentElement.scrollWidth,
+    clientW: document.documentElement.clientWidth,
+  }));
+  await page.setViewportSize({ width: 1440, height: 960 });
+
+  // 2. Navigate to Dedicated Live Pit Wall (/pit-wall)
+  await page.click("#nav-pitwall");
+  await page.waitForSelector("#timing-body tr", { timeout: 10000 });
   await page.waitForFunction(
     () => !document.getElementById("renderer-badge")?.textContent?.includes("Initializing"),
     { timeout: 10000 }
@@ -222,31 +248,9 @@ try {
   }
   await page.click("#theme-toggle");
 
-  // Learn section (5 chapters)
-  await page.click("#nav-learn");
-  await page.waitForTimeout(200);
-  const learnCount = await page.locator("#learn-chapters details").count();
-  await page.click("#btn-toggle-all-learn");
-  const expandAllText = await page.textContent("#btn-toggle-all-learn");
-  await page.click("#btn-toggle-all-learn");
-  const collapseAllText = await page.textContent("#btn-toggle-all-learn");
-  await page.click("#nav-replay");
-  await page.locator("#case-tablist button[role='tab']").nth(0).click();
-  await page.waitForTimeout(200);
-
-  // Mobile 390px layout check
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.waitForTimeout(200);
-  const mobileOverflow = await page.evaluate(() => ({
-    scrollW: document.documentElement.scrollWidth,
-    clientW: document.documentElement.clientWidth,
-  }));
-  if (screenshotDir) {
-    await page.screenshot({
-      path: path.join(screenshotDir, "m3_mobile_dark.png"),
-      fullPage: false,
-    });
-  }
+  // Quick dark reset before report
+  await page.click("#nav-story");
+  await page.waitForSelector("#hero-stage");
 
   const failures = [];
   if (consoleErrors.length) failures.push(`consoleErrors: ${consoleErrors.join("; ")}`);
@@ -268,8 +272,6 @@ try {
   if (!rejoinText?.includes("L12")) failures.push(`rejoin pill click failed: ${rejoinText}`);
   if (!popOpen) failures.push("native glossary popover did not open");
   if (learnCount !== 5) failures.push(`expected 5 Learn chapters, got ${learnCount}`);
-  if (!expandAllText?.includes("Collapse")) failures.push(`toggle unexpected: ${expandAllText}`);
-  if (!collapseAllText?.includes("Expand")) failures.push(`toggle 2 unexpected: ${collapseAllText}`);
   for (const r of tabResults) {
     if (!r.hasHeroStage) failures.push(`${r.title}: missing hero-stage`);
     if (!r.hasScrollProgress) failures.push(`${r.title}: missing scroll-progress`);

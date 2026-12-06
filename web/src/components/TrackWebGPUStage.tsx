@@ -18,6 +18,7 @@ export interface TrackWebGPUStageProps {
   rejoinPitLap: number | null;
   rejoinDelayS: number;
   isLightTheme: boolean;
+  fullBleed?: boolean;
   onModeChange?: (mode: CameraMode) => void;
 }
 
@@ -35,6 +36,20 @@ const styles = stylex.create({
     "@media (max-width: 720px)": {
       height: "310px",
     },
+  },
+  wrapperFullBleed: {
+    height: "100%",
+    minHeight: "100dvh",
+    borderWidth: "0",
+    borderRadius: "0",
+  },
+  vignette: {
+    position: "absolute",
+    inset: 0,
+    pointerEvents: "none",
+    background:
+      "radial-gradient(ellipse at 60% 45%, transparent 38%, rgba(5, 6, 8, 0.65) 82%, #050608 100%)",
+    zIndex: 1,
   },
   canvas: {
     position: "absolute",
@@ -344,6 +359,9 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
         const wingGeo = new THREE.BoxGeometry(0.56, 0.06, 0.16);
         wingGeo.translate(0, 0.24, -0.38);
 
+        const tailGeo = new THREE.BoxGeometry(0.11, 0.06, 0.05);
+        tailGeo.translate(0, 0.14, -0.47);
+
         const haloGeo = new THREE.RingGeometry(0.36, 0.48, 24);
         haloGeo.rotateX(-Math.PI / 2);
         haloGeo.translate(0, 0.03, 0);
@@ -358,16 +376,20 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
           roughness: 0.55,
           metalness: 0.2,
         });
+        const tailMat = new THREE.MeshBasicMaterial({ color: 0xff1e2d });
         const haloMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
 
         const carChassisInst = new THREE.InstancedMesh(chassisGeo, chassisMat, MAX_CARS);
         const carWingInst = new THREE.InstancedMesh(wingGeo, wingMat, MAX_CARS);
+        const carTailInst = new THREE.InstancedMesh(tailGeo, tailMat, MAX_CARS);
         const carHaloInst = new THREE.InstancedMesh(haloGeo, haloMat, MAX_CARS);
         carChassisInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
         carWingInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        carTailInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
         carHaloInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
         carChassisInst.frustumCulled = false;
         carWingInst.frustumCulled = false;
+        carTailInst.frustumCulled = false;
         carHaloInst.frustumCulled = false;
 
         const initMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
@@ -375,16 +397,18 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
         for (let i = 0; i < MAX_CARS; i++) {
           carChassisInst.setMatrixAt(i, initMatrix);
           carWingInst.setMatrixAt(i, initMatrix);
+          carTailInst.setMatrixAt(i, initMatrix);
           carHaloInst.setMatrixAt(i, initMatrix);
           carChassisInst.setColorAt(i, initColor);
           carHaloInst.setColorAt(i, initColor);
         }
         carChassisInst.instanceMatrix.needsUpdate = true;
         carWingInst.instanceMatrix.needsUpdate = true;
+        carTailInst.instanceMatrix.needsUpdate = true;
         carHaloInst.instanceMatrix.needsUpdate = true;
         if (carChassisInst.instanceColor) carChassisInst.instanceColor.needsUpdate = true;
         if (carHaloInst.instanceColor) carHaloInst.instanceColor.needsUpdate = true;
-        scene.add(carChassisInst, carWingInst, carHaloInst);
+        scene.add(carChassisInst, carWingInst, carTailInst, carHaloInst);
 
         // Wet weather droplet points (Silverstone rain frames)
         const rainCount = 420;
@@ -544,7 +568,33 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
             pitGroup.add(new THREE.Mesh(pitGeo, pitMat));
           }
 
-          // Start/Finish Gantry pillars + overhead signal bridge at index 0
+          // Painted apex kerb markers along sharp corners
+          const redKerbMat = new THREE.MeshStandardMaterial({
+            color: 0xe8002d,
+            emissive: 0x7f1d1d,
+            emissiveIntensity: 0.45,
+          });
+          const whiteKerbMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.5 });
+          const kerbBlockGeo = new THREE.BoxGeometry(0.18, 0.04, 0.26);
+          for (let i = 1; i < n - 1; i++) {
+            const pPrev = pts[(i - 1 + n) % n];
+            const pCur = pts[i];
+            const pNext = pts[(i + 1) % n];
+            const v1 = new THREE.Vector3().subVectors(pCur, pPrev).normalize();
+            const v2 = new THREE.Vector3().subVectors(pNext, pCur).normalize();
+            const crossY = v1.z * v2.x - v1.x * v2.z;
+            if (Math.abs(crossY) > 0.22) {
+              const sideVec = new THREE.Vector3(-v1.z, 0, v1.x).multiplyScalar(
+                crossY > 0 ? -(halfW + 0.08) : halfW + 0.08,
+              );
+              const kMesh = new THREE.Mesh(kerbBlockGeo, i % 2 === 0 ? redKerbMat : whiteKerbMat);
+              kMesh.position.set(pCur.x + sideVec.x, pCur.y + 0.01, pCur.z + sideVec.z);
+              kMesh.rotation.y = Math.atan2(v1.x, v1.z);
+              trackGroup.add(kMesh);
+            }
+          }
+
+          // Start/Finish Gantry pillars + floodlight straight pool at index 0
           const p0 = pts[0];
           const p1 = pts[1];
           const sfTan = new THREE.Vector3().subVectors(p1, p0).normalize();
@@ -558,7 +608,17 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
           pLeft.position.set(-0.7, 0.45, 0);
           const pRight = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.9, 0.1), pillarMat);
           pRight.position.set(0.7, 0.45, 0);
-          gantry.add(bar, pLeft, pRight);
+          const floodGeo = new THREE.CircleGeometry(1.8, 32);
+          floodGeo.rotateX(-Math.PI / 2);
+          const floodMat = new THREE.MeshBasicMaterial({
+            color: 0xfff7ed,
+            transparent: true,
+            opacity: latest.isLight ? 0.06 : 0.09,
+            depthWrite: false,
+          });
+          const floodPool = new THREE.Mesh(floodGeo, floodMat);
+          floodPool.position.y = -0.16;
+          gantry.add(bar, pLeft, pRight, floodPool);
           gantry.position.copy(p0);
           gantry.rotation.y = sfYaw;
           trackGroup.add(gantry);
@@ -657,6 +717,7 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
             if (i >= count) {
               carChassisInst.setMatrixAt(i, scratchHiddenMat4);
               carWingInst.setMatrixAt(i, scratchHiddenMat4);
+              carTailInst.setMatrixAt(i, scratchHiddenMat4);
               carHaloInst.setMatrixAt(i, scratchHiddenMat4);
               continue;
             }
@@ -677,6 +738,7 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
 
             carChassisInst.setMatrixAt(i, scratchMat4);
             carWingInst.setMatrixAt(i, scratchMat4);
+            carTailInst.setMatrixAt(i, scratchMat4);
             carHaloInst.setMatrixAt(i, scratchMat4);
 
             scratchColor.set(getTeamColor(c.team_name));
@@ -706,6 +768,7 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
           }
           carChassisInst.instanceMatrix.needsUpdate = true;
           carWingInst.instanceMatrix.needsUpdate = true;
+          carTailInst.instanceMatrix.needsUpdate = true;
           carHaloInst.instanceMatrix.needsUpdate = true;
           if (carChassisInst.instanceColor) carChassisInst.instanceColor.needsUpdate = true;
           if (carHaloInst.instanceColor) carHaloInst.instanceColor.needsUpdate = true;
@@ -880,10 +943,13 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
           chassisMat.dispose();
           wingGeo.dispose();
           wingMat.dispose();
+          tailGeo.dispose();
+          tailMat.dispose();
           haloGeo.dispose();
           haloMat.dispose();
           carChassisInst.dispose();
           carWingInst.dispose();
+          carTailInst.dispose();
           carHaloInst.dispose();
           renderer.dispose();
         };
@@ -977,7 +1043,7 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
   );
 
   return (
-    <div {...stylex.attrs(styles.wrapper)}>
+    <div {...stylex.attrs(styles.wrapper, props.fullBleed && styles.wrapperFullBleed)}>
       <canvas
         ref={(el) => {
           glCanvasRef = el;
@@ -991,6 +1057,7 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
         }}
         {...stylex.attrs(styles.hudCanvas)}
       />
+      {props.fullBleed ? <div {...stylex.attrs(styles.vignette)} /> : null}
       <div {...stylex.attrs(styles.zoomRow)}>
         <button
           type="button"

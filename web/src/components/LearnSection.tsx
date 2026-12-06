@@ -1,4 +1,5 @@
 import * as stylex from "@stylexjs/stylex";
+import { Link } from "@tanstack/solid-router";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { LEARN_CHAPTERS } from "../data/stories";
 import { createLocalProgressStore, type ProgressSnapshotV1 } from "../lib/progressStore";
@@ -15,6 +16,7 @@ import type { WasmSweepError, WasmSweepRequest, WasmSweepResponse } from "../wor
 
 export interface LearnSectionProps {
   activeBundle?: CaseStudyAuditBundle | null;
+  onSelectRaceSlug?: (slug: string) => void;
 }
 
 const progressStore = createLocalProgressStore();
@@ -69,8 +71,7 @@ const CHAPTER_CHECKS: Record<
     why: "Observed slope equals true rubber degradation minus fuel-burn weight gain.",
   },
   "ch3-rivals": {
-    prompt:
-      "Checkpoint: What happens downstream in Sim20 when uncalibrated GBDT pit probs run 1.25× high?",
+    prompt: "Checkpoint: What happens in Sim20 when uncalibrated GBDT pit probs run 1.25× high?",
     options: [
       {
         id: "stampede",
@@ -86,8 +87,7 @@ const CHAPTER_CHECKS: Record<
     why: "Overconfident rival box probabilities distort Monte Carlo rejoin gaps and pit windows.",
   },
   "ch4-negative": {
-    prompt:
-      "Checkpoint: Why keep ML-4 rejected instead of tuning its depth on 2025/2026 test races?",
+    prompt: "Checkpoint: Why keep ML-4 rejected instead of tuning depth on 2025/2026 test races?",
     options: [
       {
         id: "leaktest",
@@ -122,14 +122,15 @@ const CHAPTER_CHECKS: Record<
 
 const styles = stylex.create({
   section: {
-    maxWidth: "1440px",
+    maxWidth: "1200px",
     margin: "0 auto",
-    padding: "24px 28px 56px",
+    padding: "56px 28px 80px",
     display: "flex",
     flexDirection: "column",
-    gap: "16px",
+    gap: "44px",
     "@media (max-width: 720px)": {
-      padding: "16px 16px 36px",
+      padding: "36px 16px 56px",
+      gap: "32px",
     },
   },
   header: {
@@ -137,7 +138,11 @@ const styles = stylex.create({
     flexWrap: "wrap",
     justifyContent: "space-between",
     alignItems: "flex-end",
-    gap: "14px",
+    gap: "16px",
+    paddingBottom: "22px",
+    borderBottomWidth: "1px",
+    borderBottomStyle: "solid",
+    borderBottomColor: tokens.borderSubtle,
   },
   headerActions: {
     display: "flex",
@@ -147,20 +152,22 @@ const styles = stylex.create({
   h2: {
     margin: 0,
     fontFamily: "var(--font-display)",
-    fontSize: "28px",
+    fontSize: "clamp(2rem, 3.8vw, 3rem)",
     fontWeight: 800,
-    letterSpacing: "-0.01em",
+    letterSpacing: "-0.02em",
+    lineHeight: 1.0,
     color: tokens.textPrimary,
   },
   sub: {
-    margin: "4px 0 0",
-    fontSize: "14px",
-    maxWidth: "66ch",
+    margin: "8px 0 0",
+    fontSize: "16px",
+    lineHeight: 1.6,
+    maxWidth: "56ch",
     color: tokens.textMuted,
   },
   toggleBtn: {
-    padding: "7px 13px",
-    borderRadius: "6px",
+    padding: "7px 14px",
+    borderRadius: "999px",
     borderWidth: "1px",
     borderStyle: "solid",
     borderColor: tokens.borderStrong,
@@ -171,8 +178,8 @@ const styles = stylex.create({
     cursor: "pointer",
   },
   accentBtn: {
-    padding: "7px 13px",
-    borderRadius: "6px",
+    padding: "7px 15px",
+    borderRadius: "999px",
     borderWidth: "1px",
     borderStyle: "solid",
     borderColor: tokens.accentCyan,
@@ -182,23 +189,21 @@ const styles = stylex.create({
     fontWeight: 600,
     cursor: "pointer",
   },
-  scenarioPanel: {
-    padding: "18px 20px",
-    borderRadius: "8px",
-    borderWidth: "1px",
-    borderStyle: "solid",
-    borderColor: tokens.borderStrong,
-    backgroundColor: tokens.bgSurface,
+  scenarioBand: {
+    paddingBottom: "36px",
+    borderBottomWidth: "1px",
+    borderBottomStyle: "solid",
+    borderBottomColor: tokens.borderSubtle,
     display: "flex",
     flexDirection: "column",
-    gap: "12px",
+    gap: "16px",
   },
   scenarioHead: {
     display: "flex",
     flexWrap: "wrap",
     justifyContent: "space-between",
-    alignItems: "center",
-    gap: "10px",
+    alignItems: "flex-end",
+    gap: "14px",
   },
   pillRow: {
     display: "flex",
@@ -206,12 +211,12 @@ const styles = stylex.create({
     gap: "6px",
   },
   pillBtn: {
-    padding: "5px 10px",
-    borderRadius: "5px",
+    padding: "6px 12px",
+    borderRadius: "999px",
     borderWidth: "1px",
     borderStyle: "solid",
     borderColor: tokens.borderStrong,
-    backgroundColor: tokens.bgElevated,
+    backgroundColor: "transparent",
     color: tokens.textMuted,
     fontSize: "12px",
     fontWeight: 600,
@@ -220,131 +225,108 @@ const styles = stylex.create({
   pillBtnActive: {
     borderColor: tokens.accentCyan,
     color: tokens.textPrimary,
-    backgroundColor: "rgba(0, 210, 190, 0.14)",
+    backgroundColor: "rgba(0, 210, 190, 0.12)",
   },
   optionsGrid: {
     display: "grid",
-    gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-    gap: "10px",
+    gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))",
+    gap: "12px",
   },
   optionCard: {
     textAlign: "left",
-    padding: "11px 13px",
-    borderRadius: "6px",
+    padding: "14px 16px",
+    borderRadius: "8px",
     borderWidth: "1px",
     borderStyle: "solid",
     borderColor: tokens.borderSubtle,
-    backgroundColor: tokens.bgPanel,
+    backgroundColor: tokens.bgSurface,
     color: tokens.textPrimary,
     cursor: "pointer",
     display: "flex",
     flexDirection: "column",
-    gap: "4px",
+    gap: "5px",
   },
   optionCardSelected: {
     borderColor: tokens.accentCyan,
-    backgroundColor: "rgba(0, 210, 190, 0.1)",
+    backgroundColor: "rgba(0, 210, 190, 0.09)",
   },
-  verdictBox: {
-    padding: "14px 16px",
-    borderRadius: "6px",
-    borderWidth: "1px",
-    borderStyle: "solid",
-    borderColor: tokens.accentBlue,
+  verdictStrip: {
+    padding: "16px 20px",
+    borderLeftWidth: "3px",
+    borderLeftStyle: "solid",
+    borderLeftColor: tokens.accentBlue,
     backgroundColor: tokens.wallSimBg,
+    display: "flex",
+    flexDirection: "column",
+    gap: "10px",
+    fontSize: "14px",
+  },
+  chapterRow: {
+    paddingBottom: "44px",
+    borderBottomWidth: "1px",
+    borderBottomStyle: "solid",
+    borderBottomColor: tokens.borderSubtle,
+    display: "grid",
+    gridTemplateColumns: "minmax(0, 1.05fr) minmax(0, 0.95fr)",
+    gap: "36px",
+    alignItems: "start",
+    "@media (max-width: 900px)": {
+      gridTemplateColumns: "1fr",
+      gap: "20px",
+    },
+  },
+  chapterTitle: {
+    margin: 0,
+    fontFamily: "var(--font-display)",
+    fontSize: "26px",
+    fontWeight: 800,
+    lineHeight: 1.08,
+    color: tokens.textPrimary,
+  },
+  proseCol: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "14px",
+    maxWidth: "54ch",
+  },
+  visualCol: {
+    padding: "18px 0 0",
+    display: "flex",
+    flexDirection: "column",
+    gap: "14px",
+  },
+  formulaBox: {
+    margin: 0,
+    padding: "10px 14px",
+    borderLeftWidth: "2px",
+    borderLeftStyle: "solid",
+    borderLeftColor: tokens.accentCyan,
+    backgroundColor: tokens.bgSurface,
+    fontFamily: "var(--font-mono)",
+    fontSize: "12.5px",
+    color: tokens.accentCyan,
+    whiteSpace: "pre-wrap",
+  },
+  checkBox: {
+    paddingTop: "10px",
+    borderTopWidth: "1px",
+    borderTopStyle: "solid",
+    borderTopColor: tokens.borderSubtle,
     display: "flex",
     flexDirection: "column",
     gap: "8px",
     fontSize: "13px",
   },
-  chapter: {
-    borderRadius: "8px",
-    borderWidth: "1px",
-    borderStyle: "solid",
-    borderColor: tokens.borderSubtle,
-    backgroundColor: tokens.bgSurface,
-    overflow: "hidden",
-  },
-  summary: {
-    padding: "15px 18px",
-    cursor: "pointer",
-    fontWeight: 700,
-    fontSize: "15.5px",
-    color: tokens.textPrimary,
-    listStyle: "none",
-    display: "flex",
-    flexDirection: "column",
-    gap: "4px",
-  },
-  lead: {
-    fontWeight: 400,
-    fontSize: "13.5px",
-    color: tokens.textMuted,
-  },
-  studioBody: {
-    padding: "16px 18px 18px",
-    display: "grid",
-    gridTemplateColumns: "minmax(0, 1.05fr) minmax(0, 1fr)",
-    gap: "18px",
-    borderTopWidth: "1px",
-    borderTopStyle: "solid",
-    borderTopColor: tokens.borderSubtle,
-    "@media (max-width: 900px)": {
-      gridTemplateColumns: "1fr",
-    },
-  },
-  proseCol: {
-    display: "flex",
-    flexDirection: "column",
-    gap: "10px",
-    maxWidth: "60ch",
-  },
-  visualCol: {
-    padding: "14px",
-    borderRadius: "8px",
-    backgroundColor: tokens.bgPanel,
-    borderWidth: "1px",
-    borderStyle: "solid",
-    borderColor: tokens.borderSubtle,
-    display: "flex",
-    flexDirection: "column",
-    gap: "10px",
-  },
-  formulaBox: {
-    margin: 0,
-    padding: "9px 11px",
-    borderRadius: "6px",
-    backgroundColor: tokens.bgElevated,
-    borderWidth: "1px",
-    borderStyle: "solid",
-    borderColor: tokens.borderSubtle,
-    fontFamily: "var(--font-mono)",
-    fontSize: "12px",
-    color: tokens.accentCyan,
-    whiteSpace: "pre-wrap",
-  },
-  checkBox: {
-    padding: "10px 12px",
-    borderRadius: "6px",
-    backgroundColor: tokens.bgPanel,
-    borderWidth: "1px",
-    borderStyle: "solid",
-    borderColor: tokens.borderSubtle,
-    display: "flex",
-    flexDirection: "column",
-    gap: "6px",
-    fontSize: "12.5px",
-  },
   choiceBtn: {
     textAlign: "left",
-    padding: "7px 10px",
-    borderRadius: "5px",
+    padding: "8px 12px",
+    borderRadius: "6px",
     borderWidth: "1px",
     borderStyle: "solid",
     borderColor: tokens.borderStrong,
     backgroundColor: tokens.bgSurface,
     color: tokens.textPrimary,
-    fontSize: "12.5px",
+    fontSize: "13px",
     cursor: "pointer",
   },
   choiceCorrect: {
@@ -357,54 +339,48 @@ const styles = stylex.create({
   },
   blockText: {
     margin: 0,
-    fontSize: "13.5px",
-    lineHeight: 1.54,
+    fontSize: "15.5px",
+    lineHeight: 1.65,
     color: tokens.textPrimary,
   },
   mutedText: {
     margin: 0,
-    fontSize: "12.5px",
-    lineHeight: 1.48,
+    fontSize: "13.5px",
+    lineHeight: 1.55,
     color: tokens.textMuted,
   },
   wasmStrip: {
     display: "grid",
-    gridTemplateColumns: "repeat(auto-fit, minmax(100px, 1fr))",
-    gap: "6px",
-    marginTop: "4px",
+    gridTemplateColumns: "repeat(auto-fit, minmax(105px, 1fr))",
+    gap: "8px",
+    marginTop: "6px",
   },
   wasmCell: {
-    padding: "6px 8px",
-    borderRadius: "5px",
+    padding: "7px 10px",
+    borderRadius: "6px",
     backgroundColor: tokens.bgSurface,
     borderWidth: "1px",
     borderStyle: "solid",
     borderColor: tokens.borderSubtle,
-    fontSize: "12px",
+    fontSize: "12.5px",
   },
   linkRow: {
     display: "flex",
     flexWrap: "wrap",
     justifyContent: "space-between",
     alignItems: "center",
-    gap: "10px",
-    fontSize: "12px",
+    gap: "12px",
+    fontSize: "13px",
   },
   extLink: {
     color: tokens.accentCyan,
     textDecoration: "none",
     fontWeight: 600,
   },
-  bridgesPanel: {
-    padding: "14px 16px",
-    borderRadius: "8px",
-    borderWidth: "1px",
-    borderStyle: "solid",
-    borderColor: tokens.borderSubtle,
-    backgroundColor: tokens.bgSurface,
+  bridgesRow: {
     display: "grid",
-    gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))",
-    gap: "10px",
+    gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+    gap: "24px",
   },
   dialogDrawer: {
     margin: "0 0 0 auto",
@@ -412,7 +388,7 @@ const styles = stylex.create({
     maxWidth: "none",
     height: "100dvh",
     maxHeight: "none",
-    padding: "20px",
+    padding: "22px",
     borderWidth: "0 0 0 1px",
     borderStyle: "solid",
     borderColor: tokens.borderStrong,
@@ -420,7 +396,7 @@ const styles = stylex.create({
     color: tokens.textPrimary,
   },
   barTrack: {
-    height: "6px",
+    height: "5px",
     borderRadius: "999px",
     backgroundColor: tokens.borderStrong,
     overflow: "hidden",
@@ -437,10 +413,6 @@ export function LearnSection(props: LearnSectionProps) {
   let workerRef: Worker | null = null;
   let workerSeq = 0;
 
-  const [openMap, setOpenMap] = createSignal<Record<string, boolean>>({
-    [LEARN_CHAPTERS[0].id]: true,
-  });
-
   const [activeScenarioId, setActiveScenarioId] = createSignal(PIT_WALL_SCENARIOS[0].id);
   const [decisions, setDecisions] = createSignal<Record<string, string>>({});
   const [copiedMsg, setCopiedMsg] = createSignal(false);
@@ -453,7 +425,7 @@ export function LearnSection(props: LearnSectionProps) {
   const [scSplitView, setScSplitView] = createSignal<"unseen" | "train">("unseen");
   const [crnPaired, setCrnPaired] = createSignal(true);
 
-  // Live Rust/WASM sweep verification state inside Learn
+  // Live Rust/WASM sweep state
   const [wasmRunning, setWasmRunning] = createSignal(false);
   const [wasmModeTag, setWasmModeTag] = createSignal<string>("");
   const [wasmCurve, setWasmCurve] = createSignal<PitWindowRegretCurve | null>(null);
@@ -596,17 +568,6 @@ export function LearnSection(props: LearnSectionProps) {
     }
   };
 
-  const allOpen = () => LEARN_CHAPTERS.every((c) => Boolean(openMap()[c.id]));
-
-  const toggleAll = () => {
-    const nextState = !allOpen();
-    const updated: Record<string, boolean> = {};
-    for (const ch of LEARN_CHAPTERS) {
-      updated[ch.id] = nextState;
-    }
-    setOpenMap(updated);
-  };
-
   const checkSolvedCount = createMemo(
     () =>
       LEARN_CHAPTERS.filter((ch) => {
@@ -615,7 +576,6 @@ export function LearnSection(props: LearnSectionProps) {
       }).length,
   );
 
-  // Compute interactive SVG polylines cleanly outside inline callbacks
   const ch2ChartData = createMemo(() => {
     const laps = [1, 5, 10, 15, 20];
     const mapY = (deltaS: number) => 66 - deltaS * 12;
@@ -639,10 +599,10 @@ export function LearnSection(props: LearnSectionProps) {
     >
       <div {...stylex.attrs(styles.header)}>
         <div>
-          <h2 {...stylex.attrs(styles.h2)}>Interactive Strategy &amp; ML Concept Studio</h2>
+          <h2 {...stylex.attrs(styles.h2)}>Act I · Decide Blind on the Pit Wall</h2>
           <p {...stylex.attrs(styles.sub)}>
-            Decide blind on real Grand Prix pit calls, run live Rust/WASM counterfactual rollouts,
-            and probe the five causal &amp; statistical laws behind every forecast.
+            Commit to a real Grand Prix undercut call before unlocking the 20-car Rust/WASM
+            counterfactual curve, then stress-test each assumption below.
           </p>
         </div>
         <div {...stylex.attrs(styles.headerActions)}>
@@ -661,27 +621,24 @@ export function LearnSection(props: LearnSectionProps) {
           >
             Mastery ({completedCount() + checkSolvedCount()}/9)
           </button>
-          <button
-            type="button"
-            id="btn-toggle-all-learn"
+          <Link
+            to="/pit-wall"
             {...stylex.attrs(styles.toggleBtn)}
-            aria-expanded={allOpen() ? "true" : "false"}
-            onClick={toggleAll}
+            style={{ "text-decoration": "none" }}
           >
-            {allOpen() ? "Collapse all chapters" : "Expand all chapters"}
-          </button>
+            Open Live Pit Wall
+          </Link>
         </div>
       </div>
 
-      {/* Productive Failure Gate + Live Rust/WASM Counterfactual Verification */}
-      <div id="pit-wall-scenarios" {...stylex.attrs(styles.scenarioPanel)}>
+      {/* Act I: Productive Failure Decision + Live Rust/WASM Verification */}
+      <div id="pit-wall-scenarios" {...stylex.attrs(styles.scenarioBand)}>
         <div {...stylex.attrs(styles.scenarioHead)}>
           <div>
             <p {...stylex.attrs(styles.blockText)}>
               <strong>
-                Pit-Wall Decision ({completedCount()}/{PIT_WALL_SCENARIOS.length} logged):
-              </strong>{" "}
-              {activeScenario().title}
+                {activeScenario().title} ({completedCount()}/{PIT_WALL_SCENARIOS.length} logged)
+              </strong>
             </p>
             <p {...stylex.attrs(styles.mutedText)}>{activeScenario().prompt}</p>
           </div>
@@ -694,7 +651,10 @@ export function LearnSection(props: LearnSectionProps) {
                     styles.pillBtn,
                     sc.id === activeScenarioId() && styles.pillBtnActive,
                   )}
-                  onClick={() => setActiveScenarioId(sc.id)}
+                  onClick={() => {
+                    setActiveScenarioId(sc.id);
+                    props.onSelectRaceSlug?.(sc.raceKey);
+                  }}
                 >
                   {sc.raceKey} (L{sc.frozenLap})
                 </button>
@@ -723,7 +683,7 @@ export function LearnSection(props: LearnSectionProps) {
 
         <Show when={chosenOptionId()}>
           {(picked) => (
-            <div {...stylex.attrs(styles.verdictBox)}>
+            <div id="pf-verdict-box" {...stylex.attrs(styles.verdictStrip)}>
               <div {...stylex.attrs(styles.linkRow)}>
                 <strong>
                   {picked() === activeScenario().recommendedId
@@ -733,6 +693,7 @@ export function LearnSection(props: LearnSectionProps) {
                 <Show when={props.activeBundle?.sim_grid}>
                   <button
                     type="button"
+                    id="btn-verify-learn-wasm"
                     {...stylex.attrs(styles.accentBtn)}
                     disabled={wasmRunning()}
                     onClick={() =>
@@ -756,7 +717,7 @@ export function LearnSection(props: LearnSectionProps) {
               </span>
               <Show when={wasmCurve()}>
                 {(curve) => (
-                  <div>
+                  <div id="learn-wasm-results">
                     <span {...stylex.attrs(styles.mutedText)}>
                       Live Rust/WASM ({wasmModeTag()} · {wasmElapsed()?.toFixed(1)} ms) — Best:{" "}
                       <strong>L{curve().best_pit_lap ?? "-"}</strong> (
@@ -780,357 +741,341 @@ export function LearnSection(props: LearnSectionProps) {
         </Show>
       </div>
 
-      {/* 5 Interactive 2-Column Concept Studios */}
+      {/* Act II: 5 Serene Unboxed Editorial Concept Chapters */}
       <div id="learn-chapters">
         <For each={LEARN_CHAPTERS}>
           {(ch) => {
             const check = CHAPTER_CHECKS[ch.id];
-            const pickedCheck = () => decisions()[`f1-check-${ch.id}`];
 
             return (
-              <details
-                class="learn-chapter"
-                {...stylex.attrs(styles.chapter)}
-                open={Boolean(openMap()[ch.id])}
-                onToggle={(ev) => {
-                  const isOpen = ev.currentTarget.open;
-                  setOpenMap((prev) => ({ ...prev, [ch.id]: isOpen }));
-                }}
-              >
-                <summary {...stylex.attrs(styles.summary)}>
-                  <span>{ch.title}</span>
-                  <span {...stylex.attrs(styles.lead)}>{ch.lead}</span>
-                </summary>
+              <section data-learn-chapter={ch.id} {...stylex.attrs(styles.chapterRow)}>
+                <div {...stylex.attrs(styles.proseCol)}>
+                  <h3 {...stylex.attrs(styles.chapterTitle)}>{ch.title}</h3>
+                  <p {...stylex.attrs(styles.mutedText)}>{ch.lead}</p>
+                  <p {...stylex.attrs(styles.blockText)}>{ch.intuition}</p>
+                  <p {...stylex.attrs(styles.mutedText)}>{ch.f1Moment}</p>
 
-                <div {...stylex.attrs(styles.studioBody)}>
-                  {/* Left: Concise First-Principles Intuition + Formula + Retrieval Checkpoint */}
-                  <div {...stylex.attrs(styles.proseCol)}>
-                    <p {...stylex.attrs(styles.blockText)}>{ch.intuition}</p>
-                    <p {...stylex.attrs(styles.mutedText)}>{ch.f1Moment}</p>
-                    <Show when={CHAPTER_FORMULA[ch.id]}>
-                      {(formula) => <pre {...stylex.attrs(styles.formulaBox)}>{formula()}</pre>}
-                    </Show>
+                  <Show when={CHAPTER_FORMULA[ch.id]}>
+                    {(formula) => <pre {...stylex.attrs(styles.formulaBox)}>{formula()}</pre>}
+                  </Show>
 
-                    <Show when={check}>
-                      <div {...stylex.attrs(styles.checkBox)}>
-                        <strong>{check.prompt}</strong>
-                        <For each={check.options}>
-                          {(opt) => (
-                            <button
-                              type="button"
-                              {...stylex.attrs(
-                                styles.choiceBtn,
-                                decisions()[`f1-check-${ch.id}`] === opt.id &&
-                                  opt.correct &&
-                                  styles.choiceCorrect,
-                                decisions()[`f1-check-${ch.id}`] === opt.id &&
-                                  !opt.correct &&
-                                  styles.choiceWrong,
-                              )}
-                              onClick={() => commitCheck(ch.id, opt.id)}
-                            >
-                              {opt.label}
-                            </button>
-                          )}
-                        </For>
-                        <Show when={pickedCheck()}>
-                          <p {...stylex.attrs(styles.mutedText)}>{check.why}</p>
-                        </Show>
-                      </div>
-                    </Show>
-
-                    <Show when={KAGGLE_LEARN_BY_CHAPTER[ch.id]}>
-                      {(kl) => (
-                        <div {...stylex.attrs(styles.linkRow)}>
-                          <a
-                            href={kl().url}
-                            target="_blank"
-                            rel="noreferrer"
-                            {...stylex.attrs(styles.extLink)}
-                          >
-                            Practice next: {kl().label}
-                          </a>
-                          <span {...stylex.attrs(styles.mutedText)}>{ch.proof86}</span>
-                        </div>
-                      )}
-                    </Show>
-                  </div>
-
-                  {/* Right: Domain-Native Interactive SVG & Live Rust/WASM Sabotage Labs */}
-                  <div {...stylex.attrs(styles.visualCol)}>
-                    <Show when={ch.id === "ch1-causal"}>
-                      <strong>Causal Timeline Wall vs Future lap_end Leakage</strong>
-                      <svg viewBox="0 0 320 110" width="100%" aria-label="Causal cutoff timeline">
-                        <line x1="20" y1="65" x2="300" y2="65" stroke="#3b4a62" stroke-width="2" />
-                        <line
-                          x1="150"
-                          y1="14"
-                          x2="150"
-                          y2="96"
-                          stroke={leakageOn() ? "#ff1e2d" : "#00d2be"}
-                          stroke-width="2.5"
-                          stroke-dasharray="4 3"
-                        />
-                        <text x="20" y="84" fill="#959fb1" font-size="10">
-                          Lap 1
-                        </text>
-                        <text
-                          x="154"
-                          y="24"
-                          fill={leakageOn() ? "#ff1e2d" : "#00d2be"}
-                          font-size="10"
-                        >
-                          Decision Cutoff L11
-                        </text>
-                        <text x="266" y="84" fill="#959fb1" font-size="10">
-                          Lap 57
-                        </text>
-                        <path
-                          d="M 45 55 Q 95 28 144 55"
-                          fill="none"
-                          stroke="#00d2be"
-                          stroke-width="2"
-                        />
-                        <Show when={leakageOn()}>
-                          <path
-                            d="M 248 55 Q 198 20 156 55"
-                            fill="none"
-                            stroke="#ff1e2d"
-                            stroke-width="2.5"
-                          />
-                          <text x="166" y="40" fill="#ff1e2d" font-size="10">
-                            Illegal lap_end peek!
-                          </text>
-                        </Show>
-                      </svg>
-                      <button
-                        type="button"
-                        {...stylex.attrs(styles.toggleBtn)}
-                        onClick={() => setLeakageOn((v) => !v)}
-                      >
-                        {leakageOn()
-                          ? "Leakage: ON (Fake -0.45s backtest illusion)"
-                          : "Leakage: OFF (Causal 2025 CRPS 0.443)"}
-                      </button>
-                    </Show>
-
-                    <Show when={ch.id === "ch2-pace"}>
-                      <strong>
-                        Fuel Burn vs Hidden Rubber Degradation (+{trueRubberDeg().toFixed(2)} s/lap)
-                      </strong>
-                      <svg
-                        viewBox="0 0 300 130"
-                        width="100%"
-                        aria-label="Fuel burn vs rubber wear chart"
-                      >
-                        <line
-                          x1="20"
-                          y1="66"
-                          x2="280"
-                          y2="66"
-                          stroke="#3b4a62"
-                          stroke-dasharray="3 3"
-                        />
-                        <polyline
-                          fill="none"
-                          stroke="#38bdf8"
-                          stroke-width="2"
-                          points={ch2ChartData().fuelPts}
-                        />
-                        <polyline
-                          fill="none"
-                          stroke="#94a3b8"
-                          stroke-width="2"
-                          points={ch2ChartData().obsPts}
-                        />
-                        <polyline
-                          fill="none"
-                          stroke="#ff8000"
-                          stroke-width="2.5"
-                          points={ch2ChartData().wearPts}
-                        />
-                        <text x="20" y="16" fill="#ff8000" font-size="10">
-                          Orange = True rubber loss
-                        </text>
-                        <text x="175" y="16" fill="#38bdf8" font-size="10">
-                          Blue = Fuel gain
-                        </text>
-                      </svg>
-                      <label {...stylex.attrs(styles.mutedText)}>
-                        Observed lap slope: {observedSlopeSPerLap().toFixed(2)} s/lap
-                        <input
-                          type="range"
-                          min="-0.05"
-                          max="0.22"
-                          step="0.01"
-                          value={observedSlopeSPerLap()}
-                          onInput={(e) => setObservedSlopeSPerLap(Number(e.currentTarget.value))}
-                        />
-                      </label>
-                      <label {...stylex.attrs(styles.mutedText)}>
-                        Fuel weight gain: -{fuelBurnSPerLap().toFixed(2)} s/lap
-                        <input
-                          type="range"
-                          min="0.03"
-                          max="0.09"
-                          step="0.01"
-                          value={fuelBurnSPerLap()}
-                          onInput={(e) => setFuelBurnSPerLap(Number(e.currentTarget.value))}
-                        />
-                      </label>
-                    </Show>
-
-                    <Show when={ch.id === "ch3-rivals"}>
-                      <strong>Reliability Curve &amp; Sabotaged Rival Cover in Rust/WASM</strong>
-                      <svg
-                        viewBox="0 0 280 120"
-                        width="100%"
-                        aria-label="Calibration reliability diagram"
-                      >
-                        <line
-                          x1="24"
-                          y1="100"
-                          x2="240"
-                          y2="16"
-                          stroke="#475569"
-                          stroke-dasharray="4 3"
-                        />
-                        <polyline
-                          fill="none"
-                          stroke={plattCalibrated() ? "#00d2be" : "#ff1e2d"}
-                          stroke-width="2.5"
-                          points={
-                            plattCalibrated()
-                              ? "24,100 78,80 132,59 186,38 240,17"
-                              : "24,100 78,91 132,76 186,58 240,36"
-                          }
-                        />
-                        <text x="24" y="16" fill="#959fb1" font-size="10">
-                          Dashed = Perfect p_actual = p_pred (ECE:{" "}
-                          {plattCalibrated() ? "0.004" : "0.089"})
-                        </text>
-                      </svg>
-                      <div {...stylex.attrs(styles.linkRow)}>
-                        <button
-                          type="button"
-                          {...stylex.attrs(styles.toggleBtn)}
-                          onClick={() => setPlattCalibrated((v) => !v)}
-                        >
-                          {plattCalibrated() ? "Platt Scaling: ON" : "Platt Scaling: OFF (1.25×)"}
-                        </button>
-                        <Show when={props.activeBundle?.sim_grid}>
+                  <Show when={check}>
+                    <div {...stylex.attrs(styles.checkBox)}>
+                      <strong>{check.prompt}</strong>
+                      <For each={check.options}>
+                        {(opt) => (
                           <button
                             type="button"
-                            {...stylex.attrs(styles.accentBtn)}
-                            disabled={wasmRunning()}
-                            onClick={() =>
-                              runLearnWasmSweep(1.45, "Sabotaged 1.45× Rival Undercut")
-                            }
+                            {...stylex.attrs(
+                              styles.choiceBtn,
+                              decisions()[`f1-check-${ch.id}`] === opt.id &&
+                                opt.correct &&
+                                styles.choiceCorrect,
+                              decisions()[`f1-check-${ch.id}`] === opt.id &&
+                                !opt.correct &&
+                                styles.choiceWrong,
+                            )}
+                            onClick={() => commitCheck(ch.id, opt.id)}
                           >
-                            Test 1.45× Rival Panic in WASM
+                            {opt.label}
                           </button>
-                        </Show>
+                        )}
+                      </For>
+                      <Show when={decisions()[`f1-check-${ch.id}`]}>
+                        <p {...stylex.attrs(styles.mutedText)}>{check.why}</p>
+                      </Show>
+                    </div>
+                  </Show>
+
+                  <Show when={KAGGLE_LEARN_BY_CHAPTER[ch.id]}>
+                    {(kl) => (
+                      <div {...stylex.attrs(styles.linkRow)}>
+                        <a
+                          href={kl().url}
+                          target="_blank"
+                          rel="noreferrer"
+                          {...stylex.attrs(styles.extLink)}
+                        >
+                          Practice next: {kl().label}
+                        </a>
+                        <span {...stylex.attrs(styles.mutedText)}>{ch.proof86}</span>
                       </div>
-                    </Show>
-
-                    <Show when={ch.id === "ch4-negative"}>
-                      <strong>Holdout Gate: SCB1 Regularized Prior vs Rejected ML-4 GBDT</strong>
-                      <svg viewBox="0 0 300 110" width="100%" aria-label="Model LogLoss comparison">
-                        <rect
-                          x="28"
-                          y="32"
-                          width={scSplitView() === "train" ? 110 : 128}
-                          height="24"
-                          rx="3"
-                          fill="#00d2be"
-                        />
-                        <text x="166" y="48" fill="#f4f5f7" font-size="11">
-                          SCB1 Prior ({scSplitView() === "train" ? "0.241" : "0.268"} LL)
-                        </text>
-                        <rect
-                          x="28"
-                          y="66"
-                          width={scSplitView() === "train" ? 72 : 162}
-                          height="24"
-                          rx="3"
-                          fill={scSplitView() === "train" ? "#3b82f6" : "#ff1e2d"}
-                        />
-                        <text x="198" y="82" fill="#f4f5f7" font-size="11">
-                          ML-4 GBDT ({scSplitView() === "train" ? "0.184" : "0.303"} LL)
-                        </text>
-                      </svg>
-                      <button
-                        type="button"
-                        {...stylex.attrs(styles.toggleBtn)}
-                        onClick={() => setScSplitView((v) => (v === "unseen" ? "train" : "unseen"))}
-                      >
-                        {scSplitView() === "unseen"
-                          ? "Showing: Unseen 2025 Holdout (ML-4 Rejected)"
-                          : "Showing: In-Sample 2023-24 Train (Illusion)"}
-                      </button>
-                    </Show>
-
-                    <Show when={ch.id === "ch5-sim20"}>
-                      <strong>CRN Paired Futures vs Independent Noise Variance</strong>
-                      <svg viewBox="0 0 300 110" width="100%" aria-label="CRN variance reduction">
-                        <line
-                          x1="20"
-                          y1="55"
-                          x2="280"
-                          y2="55"
-                          stroke="#475569"
-                          stroke-dasharray="3 3"
-                        />
-                        <polyline
-                          fill="none"
-                          stroke={crnPaired() ? "#00d2be" : "#f59e0b"}
-                          stroke-width="2.5"
-                          points={
-                            crnPaired()
-                              ? "20,56 72,53 124,54 176,52 228,53 280,52"
-                              : "20,84 72,26 124,78 176,34 228,88 280,29"
-                          }
-                        />
-                        <text x="20" y="20" fill="#959fb1" font-size="10">
-                          {crnPaired()
-                            ? "Paired CRN ΔPts (clean strategic signal)"
-                            : "Independent seeds (SC shocks swamp signal)"}
-                        </text>
-                      </svg>
-                      <button
-                        type="button"
-                        {...stylex.attrs(styles.toggleBtn)}
-                        onClick={() => setCrnPaired((v) => !v)}
-                      >
-                        {crnPaired()
-                          ? "CRN Seeds: Paired (3×-5× Variance Cut)"
-                          : "Independent Seeds (Noisy)"}
-                      </button>
-                    </Show>
-                  </div>
+                    )}
+                  </Show>
                 </div>
-              </details>
+
+                {/* Borderless Interactive Visual / WASM Experiment */}
+                <div {...stylex.attrs(styles.visualCol)}>
+                  <Show when={ch.id === "ch1-causal"}>
+                    <strong>Causal Timeline Wall vs Future lap_end Leakage</strong>
+                    <svg viewBox="0 0 320 110" width="100%" aria-label="Causal cutoff timeline">
+                      <line x1="20" y1="65" x2="300" y2="65" stroke="#3b4a62" stroke-width="2" />
+                      <line
+                        x1="150"
+                        y1="14"
+                        x2="150"
+                        y2="96"
+                        stroke={leakageOn() ? "#ff1e2d" : "#00d2be"}
+                        stroke-width="2.5"
+                        stroke-dasharray="4 3"
+                      />
+                      <text x="20" y="84" fill="#959fb1" font-size="10">
+                        Lap 1
+                      </text>
+                      <text
+                        x="154"
+                        y="24"
+                        fill={leakageOn() ? "#ff1e2d" : "#00d2be"}
+                        font-size="10"
+                      >
+                        Decision Cutoff L11
+                      </text>
+                      <text x="266" y="84" fill="#959fb1" font-size="10">
+                        Lap 57
+                      </text>
+                      <path
+                        d="M 45 55 Q 95 28 144 55"
+                        fill="none"
+                        stroke="#00d2be"
+                        stroke-width="2"
+                      />
+                      <Show when={leakageOn()}>
+                        <path
+                          d="M 248 55 Q 198 20 156 55"
+                          fill="none"
+                          stroke="#ff1e2d"
+                          stroke-width="2.5"
+                        />
+                        <text x="166" y="40" fill="#ff1e2d" font-size="10">
+                          Illegal lap_end peek!
+                        </text>
+                      </Show>
+                    </svg>
+                    <button
+                      type="button"
+                      {...stylex.attrs(styles.toggleBtn)}
+                      onClick={() => setLeakageOn((v) => !v)}
+                    >
+                      {leakageOn()
+                        ? "Leakage: ON (Fake -0.45s backtest illusion)"
+                        : "Leakage: OFF (Causal 2025 CRPS 0.443)"}
+                    </button>
+                  </Show>
+
+                  <Show when={ch.id === "ch2-pace"}>
+                    <strong>
+                      Fuel Burn vs Hidden Rubber Degradation (+{trueRubberDeg().toFixed(2)} s/lap)
+                    </strong>
+                    <svg
+                      viewBox="0 0 300 130"
+                      width="100%"
+                      aria-label="Fuel burn vs rubber wear chart"
+                    >
+                      <line
+                        x1="20"
+                        y1="66"
+                        x2="280"
+                        y2="66"
+                        stroke="#3b4a62"
+                        stroke-dasharray="3 3"
+                      />
+                      <polyline
+                        fill="none"
+                        stroke="#38bdf8"
+                        stroke-width="2"
+                        points={ch2ChartData().fuelPts}
+                      />
+                      <polyline
+                        fill="none"
+                        stroke="#94a3b8"
+                        stroke-width="2"
+                        points={ch2ChartData().obsPts}
+                      />
+                      <polyline
+                        fill="none"
+                        stroke="#ff8000"
+                        stroke-width="2.5"
+                        points={ch2ChartData().wearPts}
+                      />
+                      <text x="20" y="16" fill="#ff8000" font-size="10">
+                        Orange = True rubber loss
+                      </text>
+                      <text x="175" y="16" fill="#38bdf8" font-size="10">
+                        Blue = Fuel gain
+                      </text>
+                    </svg>
+                    <label {...stylex.attrs(styles.mutedText)}>
+                      Observed lap slope: {observedSlopeSPerLap().toFixed(2)} s/lap
+                      <input
+                        type="range"
+                        min="-0.05"
+                        max="0.22"
+                        step="0.01"
+                        value={observedSlopeSPerLap()}
+                        onInput={(e) => setObservedSlopeSPerLap(Number(e.currentTarget.value))}
+                      />
+                    </label>
+                    <label {...stylex.attrs(styles.mutedText)}>
+                      Fuel weight gain: -{fuelBurnSPerLap().toFixed(2)} s/lap
+                      <input
+                        type="range"
+                        min="0.03"
+                        max="0.09"
+                        step="0.01"
+                        value={fuelBurnSPerLap()}
+                        onInput={(e) => setFuelBurnSPerLap(Number(e.currentTarget.value))}
+                      />
+                    </label>
+                  </Show>
+
+                  <Show when={ch.id === "ch3-rivals"}>
+                    <strong>Reliability Curve &amp; Sabotaged Rival Cover in Rust/WASM</strong>
+                    <svg
+                      viewBox="0 0 280 120"
+                      width="100%"
+                      aria-label="Calibration reliability diagram"
+                    >
+                      <line
+                        x1="24"
+                        y1="100"
+                        x2="240"
+                        y2="16"
+                        stroke="#475569"
+                        stroke-dasharray="4 3"
+                      />
+                      <polyline
+                        fill="none"
+                        stroke={plattCalibrated() ? "#00d2be" : "#ff1e2d"}
+                        stroke-width="2.5"
+                        points={
+                          plattCalibrated()
+                            ? "24,100 78,80 132,59 186,38 240,17"
+                            : "24,100 78,91 132,76 186,58 240,36"
+                        }
+                      />
+                      <text x="24" y="16" fill="#959fb1" font-size="10">
+                        Dashed = Perfect p_actual = p_pred (ECE:{" "}
+                        {plattCalibrated() ? "0.004" : "0.089"})
+                      </text>
+                    </svg>
+                    <div {...stylex.attrs(styles.linkRow)}>
+                      <button
+                        type="button"
+                        {...stylex.attrs(styles.toggleBtn)}
+                        onClick={() => setPlattCalibrated((v) => !v)}
+                      >
+                        {plattCalibrated() ? "Platt Scaling: ON" : "Platt Scaling: OFF (1.25×)"}
+                      </button>
+                      <Show when={props.activeBundle?.sim_grid}>
+                        <button
+                          type="button"
+                          {...stylex.attrs(styles.accentBtn)}
+                          disabled={wasmRunning()}
+                          onClick={() => runLearnWasmSweep(1.45, "Sabotaged 1.45× Rival Undercut")}
+                        >
+                          Test 1.45× Rival Panic in WASM
+                        </button>
+                      </Show>
+                    </div>
+                  </Show>
+
+                  <Show when={ch.id === "ch4-negative"}>
+                    <strong>Holdout Gate: SCB1 Regularized Prior vs Rejected ML-4 GBDT</strong>
+                    <svg viewBox="0 0 300 110" width="100%" aria-label="Model LogLoss comparison">
+                      <rect
+                        x="28"
+                        y="32"
+                        width={scSplitView() === "train" ? 110 : 128}
+                        height="24"
+                        rx="3"
+                        fill="#00d2be"
+                      />
+                      <text x="166" y="48" fill="#f4f5f7" font-size="11">
+                        SCB1 Prior ({scSplitView() === "train" ? "0.241" : "0.268"} LL)
+                      </text>
+                      <rect
+                        x="28"
+                        y="66"
+                        width={scSplitView() === "train" ? 72 : 162}
+                        height="24"
+                        rx="3"
+                        fill={scSplitView() === "train" ? "#3b82f6" : "#ff1e2d"}
+                      />
+                      <text x="198" y="82" fill="#f4f5f7" font-size="11">
+                        ML-4 GBDT ({scSplitView() === "train" ? "0.184" : "0.303"} LL)
+                      </text>
+                    </svg>
+                    <button
+                      type="button"
+                      {...stylex.attrs(styles.toggleBtn)}
+                      onClick={() => setScSplitView((v) => (v === "unseen" ? "train" : "unseen"))}
+                    >
+                      {scSplitView() === "unseen"
+                        ? "Showing: Unseen 2025 Holdout (ML-4 Rejected)"
+                        : "Showing: In-Sample 2023-24 Train (Illusion)"}
+                    </button>
+                  </Show>
+
+                  <Show when={ch.id === "ch5-sim20"}>
+                    <strong>CRN Paired Futures vs Independent Noise Variance</strong>
+                    <svg viewBox="0 0 300 110" width="100%" aria-label="CRN variance reduction">
+                      <line
+                        x1="20"
+                        y1="55"
+                        x2="280"
+                        y2="55"
+                        stroke="#475569"
+                        stroke-dasharray="3 3"
+                      />
+                      <polyline
+                        fill="none"
+                        stroke={crnPaired() ? "#00d2be" : "#f59e0b"}
+                        stroke-width="2.5"
+                        points={
+                          crnPaired()
+                            ? "20,56 72,53 124,54 176,52 228,53 280,52"
+                            : "20,84 72,26 124,78 176,34 228,88 280,29"
+                        }
+                      />
+                      <text x="20" y="20" fill="#959fb1" font-size="10">
+                        {crnPaired()
+                          ? "Paired CRN ΔPts (clean strategic signal)"
+                          : "Independent seeds (SC shocks swamp signal)"}
+                      </text>
+                    </svg>
+                    <button
+                      type="button"
+                      {...stylex.attrs(styles.toggleBtn)}
+                      onClick={() => setCrnPaired((v) => !v)}
+                    >
+                      {crnPaired()
+                        ? "CRN Seeds: Paired (3×-5× Variance Cut)"
+                        : "Independent Seeds (Noisy)"}
+                    </button>
+                  </Show>
+                </div>
+              </section>
             );
           }}
         </For>
       </div>
 
-      {/* Cross-Project Topic Bridges */}
-      <div {...stylex.attrs(styles.bridgesPanel)} aria-label="Cross-lab physics and space links">
+      {/* Cross-Project Bridges */}
+      <div {...stylex.attrs(styles.bridgesRow)} aria-label="Cross-lab physics and space links">
         <For each={F1_CROSS_LAB_LINKS}>
           {(link) => (
             <div>
               <strong>{link.label}</strong>
               <p {...stylex.attrs(styles.mutedText)}>{link.whyVisit}</p>
               <a href={link.url} target="_blank" rel="noreferrer" {...stylex.attrs(styles.extLink)}>
-                Open Space &amp; Physics Lab ({link.topicSlug})
+                Open Principia Observatory ({link.topicSlug})
               </a>
             </div>
           )}
         </For>
       </div>
 
-      {/* Native <dialog> 0-5 Mastery & Self-Calibration Drawer */}
+      {/* Top-Layer Native <dialog> Mastery & Calibration Drawer */}
       <dialog
         ref={(el) => {
           drawerEl = el;
@@ -1152,17 +1097,17 @@ export function LearnSection(props: LearnSectionProps) {
           </button>
         </div>
         <p {...stylex.attrs(styles.mutedText)}>
-          Pit-Wall Scenarios decided:{" "}
+          Pit-Wall Calls decided:{" "}
           <strong>
             {completedCount()}/{PIT_WALL_SCENARIOS.length}
           </strong>{" "}
-          · Concept Checks passed:{" "}
+          · Checkpoints passed:{" "}
           <strong>
             {checkSolvedCount()}/{LEARN_CHAPTERS.length}
           </strong>
         </p>
 
-        <div style={{ display: "flex", "flex-direction": "column", gap: "10px", margin: "14px 0" }}>
+        <div style={{ display: "flex", "flex-direction": "column", gap: "10px", margin: "16px 0" }}>
           <For each={LEARN_CHAPTERS}>
             {(ch) => {
               const checkOk = () => {
@@ -1175,7 +1120,7 @@ export function LearnSection(props: LearnSectionProps) {
               return (
                 <div {...stylex.attrs(styles.checkBox)}>
                   <div {...stylex.attrs(styles.linkRow)}>
-                    <strong>{ch.title.slice(0, 36)}...</strong>
+                    <strong>{ch.title.slice(0, 38)}</strong>
                     <span>Level {lvl()}/5</span>
                   </div>
                   <div {...stylex.attrs(styles.barTrack)}>
