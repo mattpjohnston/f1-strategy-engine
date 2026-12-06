@@ -1,6 +1,10 @@
-"""Fixed dataset split manifest for leak-free whole-event evaluation."""
+"""Fixed dataset split manifest and complete-cache discovery for whole-event evaluation."""
 
+from __future__ import annotations
+
+import json
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 SplitName = Literal["train_2024", "holdout_2025", "reg_shift_2026"]
@@ -59,3 +63,42 @@ RACES: tuple[RaceSpec, ...] = (
 )
 
 ENDPOINTS: tuple[str, ...] = ("laps", "stints", "pit", "race_control", "weather", "drivers")
+
+
+def discover_cached_races(
+    data_dir: Path,
+    require_pits: bool = True,
+) -> list[RaceSpec]:
+    """Discover all complete locally cached races sorted chronologically by date."""
+    specs: list[RaceSpec] = []
+    if not data_dir.exists():
+        return specs
+
+    for meta_path in sorted(data_dir.glob("*/meta.json")):
+        rdir = meta_path.parent
+        if not all((rdir / f"{ep}.json").exists() for ep in ENDPOINTS):
+            continue
+        if (rdir / "laps.json").stat().st_size <= 2 or (rdir / "stints.json").stat().st_size <= 2:
+            continue
+        if require_pits and (rdir / "pit.json").stat().st_size <= 2:
+            continue
+        raw = json.loads(meta_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            continue
+        year = int(raw["year"])
+        split: SplitName = (
+            "train_2024" if year <= 2024 else ("holdout_2025" if year == 2025 else "reg_shift_2026")
+        )
+        specs.append(
+            RaceSpec(
+                session_key=int(raw["session_key"]),
+                year=year,
+                circuit=str(raw["circuit"]),
+                date=str(raw["date"]),
+                split=split,
+                notes=str(raw.get("notes") or ""),
+            )
+        )
+
+    specs.sort(key=lambda s: (s.date, s.session_key))
+    return specs
