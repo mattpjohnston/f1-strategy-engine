@@ -26,7 +26,12 @@ from f1strat.core.snapshot import (
 )
 from f1strat.core.types import LapRecord
 from f1strat.models.pace_bayes import PriorParams
-from f1strat.models.pace_hybrid import CausalFeatureStream, HybridPaceBundle, OnlineACI
+from f1strat.models.pace_hybrid import (
+    CausalFeatureStream,
+    HybridPaceBundle,
+    OnlineACI,
+    compute_hybrid_scale,
+)
 
 
 @dataclass
@@ -144,11 +149,12 @@ class StrategyEngine:
                     )
                     pred_h5 = m1_mean5 + r5
                     if lp.is_clean:
+                        hyb_scale5 = compute_hybrid_scale(m1_std5, self.hybrid_bundle, 5)
                         pred_h5_hw80 = self._aci_h5.register(
                             lp.driver_number,
                             lp.lap_number + 5,
                             pred_h5,
-                            m1_std5,
+                            hyb_scale5,
                             stint_number=lp.stint_number,
                         )
 

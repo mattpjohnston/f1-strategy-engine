@@ -3,9 +3,17 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
+import numpy as np
 import pytest
 
+from f1strat.ingest.loader import load_race
+from f1strat.ingest.manifest import discover_cached_races
+from f1strat.models.overtake import OvertakeModelBundle
+from f1strat.models.pace_bayes import fit_priors
+from f1strat.models.pit_policy import PitPolicyBundle
+from f1strat.models.sc_hazard import SCHazardModelBundle
 from f1strat.sim.grid import (
     SimCarInitialState,
     SimInitialGrid,
@@ -13,6 +21,7 @@ from f1strat.sim.grid import (
     TargetPitAction,
 )
 from f1strat.sim.rust_accel import (
+    eval_models_probe_rust,
     is_rust_available,
     simulate_action_rust,
     sweep_joint_rust,
@@ -79,20 +88,20 @@ def test_rust_matches_python_sim20_distribution_and_beats_latency_budget() -> No
         grid,
         action,
         models=SimModelBundle(),
-        n_rollouts=1000,
+        n_rollouts=2000,
         seed=42,
     )
 
     t0 = time.perf_counter()
-    rs_summary = simulate_action_rust(grid, action, n_rollouts=1000, seed=42)
+    rs_summary = simulate_action_rust(grid, action, n_rollouts=2000, seed=42)
     rs_ms = (time.perf_counter() - t0) * 1000.0
 
     assert rs_summary.driver_number == 2
     assert sum(rs_summary.finish_pos_probs.values()) == pytest.approx(1.0, abs=1e-4)
-    # Different RNG implementations (PCG64 vs ChaCha8) should match within small Monte Carlo SE.
-    assert abs(rs_summary.expected_finish_pos - py_summary.expected_finish_pos) < 0.75
-    assert abs(rs_summary.expected_points - py_summary.expected_points) < 2.0
-    assert rs_ms < 300.0
+    # Tightened parity bound (N=2000) ensuring no SC gap-compression or battle-mutation skew.
+    assert abs(rs_summary.expected_finish_pos - py_summary.expected_finish_pos) < 0.20
+    assert abs(rs_summary.expected_points - py_summary.expected_points) < 0.50
+    assert rs_ms < 500.0
 
     # CRN sweeps & joint 1-stop vs 2-stop work deterministically through Rust boundary.
     curve = sweep_pit_window_rust(
@@ -145,11 +154,11 @@ def test_multistint_rust_python_parity_and_sensitivity_crn_alignment() -> None:
     action = TargetPitAction(driver_number=2, pit_lap=20, next_compound="HARD")
 
     py_summary = simulate_20car_rollouts(
-        grid, action, models=SimModelBundle(), n_rollouts=1000, seed=77
+        grid, action, models=SimModelBundle(), n_rollouts=2000, seed=77
     )
-    rs_summary = simulate_action_rust(grid, action, n_rollouts=1000, seed=77)
-    assert abs(rs_summary.expected_finish_pos - py_summary.expected_finish_pos) < 0.5
-    assert abs(rs_summary.expected_points - py_summary.expected_points) < 1.2
+    rs_summary = simulate_action_rust(grid, action, n_rollouts=2000, seed=77)
+    assert abs(rs_summary.expected_finish_pos - py_summary.expected_finish_pos) < 0.18
+    assert abs(rs_summary.expected_points - py_summary.expected_points) < 0.45
 
     py_curve = sweep_pit_window_regret(
         grid,
@@ -178,3 +187,114 @@ def test_multistint_rust_python_parity_and_sensitivity_crn_alignment() -> None:
             by_name["new_compound_0.25s_faster"].best_expected_points
             >= by_name["new_compound_0.25s_slower"].best_expected_points
         )
+
+
+@pytest.mark.skipif(not is_rust_available(), reason="Optional Rust PyO3 wheel not built in CI")
+def test_rust_evaluates_trained_models_within_1e6_and_matches_fitted_rollouts() -> None:
+    """Rust serialized PM2/CM1/OM1/DB0/SCB1 match sklearn within 1e-6 and sweep closely."""
+    data_dir = Path("data")
+    specs = [s for s in discover_cached_races(data_dir) if s.split == "train_2024"][:4]
+    if len(specs) < 4:
+        pytest.skip("Cached 2023-2024 training races not available")
+    train_races = [load_race(s, data_dir) for s in specs]
+    priors = fit_priors(train_races)
+    pit_b = PitPolicyBundle.fit_from_races(train_races, priors)
+    ov_b = OvertakeModelBundle.fit_from_races(train_races, priors)
+    sc_b = SCHazardModelBundle.fit_from_races(train_races, data_dir)
+    models = SimModelBundle(pit_policy=pit_b, overtake=ov_b, sc_hazard=sc_b)
+
+    rng = np.random.default_rng(123)
+    x_pit = np.column_stack(
+        [
+            rng.integers(5, 30, size=12).astype(float),
+            rng.integers(6, 31, size=12).astype(float),
+            rng.integers(1, 3, size=12).astype(float),
+            rng.uniform(0.1, 0.9, size=12),
+            rng.uniform(5.0, 50.0, size=12),
+            np.ones(12),
+            np.zeros(12),
+            np.zeros(12),
+            np.zeros(12),
+            rng.integers(0, 2, size=12).astype(float),
+            rng.uniform(0.02, 0.14, size=12),
+            rng.uniform(-0.2, 0.8, size=12),
+            rng.integers(0, 2, size=12).astype(float),
+            np.zeros(12),
+            np.full(12, 31.0),
+            rng.integers(1, 18, size=12).astype(float),
+            rng.uniform(0.5, 10.0, size=12),
+            rng.uniform(-1.0, 1.0, size=12),
+            rng.integers(0, 5, size=12).astype(float),
+            rng.uniform(0.5, 10.0, size=12),
+            rng.integers(0, 2, size=12).astype(float),
+            rng.integers(0, 2, size=12).astype(float),
+            rng.integers(0, 2, size=12).astype(float),
+            rng.uniform(0.0, 1.0, size=12),
+            rng.integers(0, 4, size=12).astype(float),
+        ]
+    )
+    x_cm = np.column_stack(
+        [
+            np.ones(12),
+            np.zeros(12),
+            np.zeros(12),
+            rng.uniform(8.0, 45.0, size=12),
+            rng.uniform(0.15, 0.85, size=12),
+            rng.integers(1, 3, size=12).astype(float),
+            rng.integers(0, 2, size=12).astype(float),
+            np.ones(12),
+            np.zeros(12),
+            np.zeros(12),
+            rng.uniform(0.02, 0.12, size=12),
+            np.full(12, 31.0),
+            np.full(12, 0.5),
+            np.full(12, 0.35),
+        ]
+    )
+    x_ov = np.column_stack(
+        [
+            rng.uniform(0.1, 2.5, size=12),
+            rng.uniform(-1.5, 2.0, size=12),
+            rng.uniform(-10.0, 10.0, size=12),
+            rng.uniform(-0.4, 0.4, size=12),
+            rng.uniform(-8.0, 8.0, size=12),
+            rng.integers(0, 2, size=12).astype(float),
+            rng.uniform(0.4, 8.0, size=12),
+            rng.integers(0, 2, size=12).astype(float),
+            np.full(12, 0.14),
+            rng.uniform(0.1, 0.9, size=12),
+            np.zeros(12),
+        ]
+    )
+    x_sc = [[0.03, 1.0, 0.0], [0.05, 0.0, 1.0]]
+
+    probe = eval_models_probe_rust(models, x_pit.tolist(), x_cm.tolist(), x_ov.tolist(), x_sc)
+    assert np.max(np.abs(np.array(probe["pm2"]) - pit_b.predict_pit_proba_full(x_pit))) < 1e-6
+    assert np.max(np.abs(np.array(probe["cm1"]) - pit_b.predict_compound_proba_ml(x_cm))) < 1e-6
+    assert np.max(np.abs(np.array(probe["om1"]) - ov_b.predict_pass_proba_ml(x_ov))) < 1e-6
+    assert np.max(np.abs(np.array(probe["db0"]) - ov_b.predict_delay_baseline(x_ov))) < 1e-6
+
+    grid = _sample_20car_grid()
+    py_fitted = sweep_pit_window_regret(
+        grid,
+        driver_number=2,
+        candidate_pit_laps=[13, 16, 19],
+        next_compound="HARD",
+        actual_pit_lap=16,
+        models=models,
+        n_rollouts=800,
+        seed=42,
+        include_sensitivity=False,
+    )
+    rs_fitted = sweep_pit_window_rust(
+        grid,
+        driver_number=2,
+        candidate_pit_laps=[13, 16, 19],
+        next_compound="HARD",
+        actual_pit_lap=16,
+        models=models,
+        n_rollouts=800,
+        seed=42,
+        include_sensitivity=False,
+    )
+    assert abs(rs_fitted.best_expected_points - py_fitted.best_expected_points) < 0.45

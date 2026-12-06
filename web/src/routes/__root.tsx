@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createRootRoute, HeadContent, Outlet, Scripts } from "@tanstack/solid-router";
-import { Loading } from "solid-js";
+import { Loading, onSettled } from "solid-js";
+import { initTheme } from "../lib/theme";
 import globalCssUrl from "../styles/global.css?url";
 
 export const Route = createRootRoute({
@@ -8,7 +9,12 @@ export const Route = createRootRoute({
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "Apex Wall | Causal F1 Race Strategy Studio" },
+      {
+        name: "description",
+        content:
+          "Interactive F1 race strategy, Data Science, Machine Learning, and causal MLOps studio evaluated on 86 Grand Prix.",
+      },
+      { title: "Apex Wall | F1 Strategy, Data Science and Machine Learning Lab" },
     ],
     links: [
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
@@ -28,14 +34,24 @@ export const Route = createRootRoute({
   ),
 });
 
+const INIT_THEME_SCRIPT =
+  "try{var s=localStorage.getItem('f1-color-scheme');var t=(s==='dark'||s==='light')?s:'light';document.documentElement.dataset.theme=t;document.documentElement.style.colorScheme=t;var m=document.querySelector('meta[name=\"color-scheme\"]');if(m)m.content=t;}catch{}";
+
 function RootDocument(props: { children: JSX.Element }) {
+  onSettled(() => {
+    initTheme();
+  });
+
   return (
     <html lang="en">
       <head>
+        <meta name="color-scheme" content="light" />
+        {/* eslint-disable-next-line solid/no-innerhtml */}
+        <script innerHTML={INIT_THEME_SCRIPT} />
         <HeadContent />
       </head>
       <body>
-        <Loading fallback={<div>Loading pit-wall telemetry...</div>}>{props.children}</Loading>
+        <Loading fallback={<div>Loading pit-wall studio...</div>}>{props.children}</Loading>
         <Scripts />
       </body>
     </html>

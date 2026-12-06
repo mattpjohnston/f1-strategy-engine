@@ -1,8 +1,19 @@
+pub mod models;
 pub mod sim;
 pub mod types;
 
+use crate::models::SimSerializedModels;
 use crate::sim::{simulate_action, sweep_joint_strategies, sweep_pit_window};
 use crate::types::{SimInitialGrid, SimPerturbation, TargetPitAction};
+
+fn parse_models(models_json: Option<&str>) -> Result<Option<SimSerializedModels>, String> {
+    match models_json {
+        Some(s) if !s.trim().is_empty() => serde_json::from_str::<SimSerializedModels>(s)
+            .map(Some)
+            .map_err(|e| format!("Invalid models JSON: {e}")),
+        _ => Ok(None),
+    }
+}
 
 pub fn run_action_json(
     grid_json: &str,
@@ -10,6 +21,7 @@ pub fn run_action_json(
     pert_json: Option<&str>,
     n_rollouts: usize,
     seed: u64,
+    models_json: Option<&str>,
 ) -> Result<String, String> {
     let grid: SimInitialGrid =
         serde_json::from_str(grid_json).map_err(|e| format!("Invalid grid JSON: {e}"))?;
@@ -21,7 +33,8 @@ pub fn run_action_json(
         }
         _ => SimPerturbation::default(),
     };
-    let summary = simulate_action(&grid, &action, &pert, n_rollouts, seed)?;
+    let models = parse_models(models_json)?;
+    let summary = simulate_action(&grid, &action, &pert, models.as_ref(), n_rollouts, seed)?;
     serde_json::to_string(&summary).map_err(|e| format!("Serialize error: {e}"))
 }
 
@@ -35,6 +48,7 @@ pub fn run_sweep_pit_json(
     n_rollouts: usize,
     seed: u64,
     include_sensitivity: bool,
+    models_json: Option<&str>,
 ) -> Result<String, String> {
     let grid: SimInitialGrid =
         serde_json::from_str(grid_json).map_err(|e| format!("Invalid grid JSON: {e}"))?;
@@ -46,6 +60,7 @@ pub fn run_sweep_pit_json(
         }
         _ => SimPerturbation::default(),
     };
+    let models = parse_models(models_json)?;
     let curve = sweep_pit_window(
         &grid,
         driver_number,
@@ -53,6 +68,7 @@ pub fn run_sweep_pit_json(
         next_compound,
         actual_pit_lap,
         &pert,
+        models.as_ref(),
         n_rollouts,
         seed,
         include_sensitivity,
@@ -71,6 +87,7 @@ pub fn run_sweep_joint_json(
     n_rollouts: usize,
     seed: u64,
     top_k: usize,
+    models_json: Option<&str>,
 ) -> Result<String, String> {
     let grid: SimInitialGrid =
         serde_json::from_str(grid_json).map_err(|e| format!("Invalid grid JSON: {e}"))?;
@@ -96,6 +113,7 @@ pub fn run_sweep_joint_json(
         }
         _ => SimPerturbation::default(),
     };
+    let models = parse_models(models_json)?;
     let opts = sweep_joint_strategies(
         &grid,
         driver_number,
@@ -104,6 +122,7 @@ pub fn run_sweep_joint_json(
         s2_laps.as_deref(),
         s2_comps.as_deref(),
         &pert,
+        models.as_ref(),
         n_rollouts,
         seed,
         top_k,
@@ -111,28 +130,91 @@ pub fn run_sweep_joint_json(
     serde_json::to_string(&opts).map_err(|e| format!("Serialize error: {e}"))
 }
 
+#[derive(serde::Deserialize, serde::Serialize)]
+struct ModelProbeOut {
+    pm2: Vec<f64>,
+    cm1: Vec<[f64; 3]>,
+    om1: Vec<f64>,
+    db0: Vec<f64>,
+    scb1: Vec<f64>,
+}
+
+pub fn eval_models_probe(
+    models_json: &str,
+    x_pit_json: &str,
+    x_cm_json: &str,
+    x_ov_json: &str,
+    x_sc_json: &str,
+) -> Result<String, String> {
+    let models = parse_models(Some(models_json))?.ok_or("Missing models_json")?;
+    let x_pit: Vec<Vec<f64>> =
+        serde_json::from_str(x_pit_json).map_err(|e| format!("Invalid x_pit: {e}"))?;
+    let x_cm: Vec<Vec<f64>> =
+        serde_json::from_str(x_cm_json).map_err(|e| format!("Invalid x_cm: {e}"))?;
+    let x_ov: Vec<Vec<f64>> =
+        serde_json::from_str(x_ov_json).map_err(|e| format!("Invalid x_ov: {e}"))?;
+    let x_sc: Vec<[f64; 3]> =
+        serde_json::from_str(x_sc_json).map_err(|e| format!("Invalid x_sc: {e}"))?;
+
+    let pm2 = match models.pm2.as_ref() {
+        Some(m) => x_pit.iter().map(|r| m.predict_proba(r)).collect(),
+        None => Vec::new(),
+    };
+    let cm1 = match models.cm1.as_ref() {
+        Some(m) => x_cm.iter().map(|r| m.predict_compound_probs(r)).collect(),
+        None => Vec::new(),
+    };
+    let om1 = match models.om1.as_ref() {
+        Some(m) => x_ov.iter().map(|r| m.predict_proba(r)).collect(),
+        None => Vec::new(),
+    };
+    let db0 = match models.db0.as_ref() {
+        Some(m) => x_ov
+            .iter()
+            .map(|r| m.predict(&[r[0], r[1]]))
+            .collect(),
+        None => Vec::new(),
+    };
+    let scb1 = match models.scb1.as_ref() {
+        Some(m) => x_sc
+            .iter()
+            .map(|r| m.predict_per_lap_hazard(r[0], r[1], r[2]))
+            .collect(),
+        None => Vec::new(),
+    };
+    serde_json::to_string(&ModelProbeOut {
+        pm2,
+        cm1,
+        om1,
+        db0,
+        scb1,
+    })
+    .map_err(|e| format!("Serialize probe error: {e}"))
+}
+
 #[cfg(feature = "python")]
 mod py_bindings {
     use pyo3::exceptions::PyValueError;
     use pyo3::prelude::*;
 
-    use crate::{run_action_json, run_sweep_joint_json, run_sweep_pit_json};
+    use crate::{eval_models_probe, run_action_json, run_sweep_joint_json, run_sweep_pit_json};
 
     #[pyfunction]
-    #[pyo3(signature = (grid_json, action_json, n_rollouts=1000, seed=42, pert_json=None))]
+    #[pyo3(signature = (grid_json, action_json, n_rollouts=1000, seed=42, pert_json=None, models_json=None))]
     fn simulate_action_json(
         grid_json: &str,
         action_json: &str,
         n_rollouts: usize,
         seed: u64,
         pert_json: Option<&str>,
+        models_json: Option<&str>,
     ) -> PyResult<String> {
-        run_action_json(grid_json, action_json, pert_json, n_rollouts, seed)
+        run_action_json(grid_json, action_json, pert_json, n_rollouts, seed, models_json)
             .map_err(PyValueError::new_err)
     }
 
     #[pyfunction]
-    #[pyo3(signature = (grid_json, driver_number, candidate_laps_json, next_compound, actual_pit_lap=None, pert_json=None, n_rollouts=1000, seed=42, include_sensitivity=true))]
+    #[pyo3(signature = (grid_json, driver_number, candidate_laps_json, next_compound, actual_pit_lap=None, pert_json=None, n_rollouts=1000, seed=42, include_sensitivity=true, models_json=None))]
     fn sweep_pit_window_json(
         grid_json: &str,
         driver_number: u16,
@@ -143,6 +225,7 @@ mod py_bindings {
         n_rollouts: usize,
         seed: u64,
         include_sensitivity: bool,
+        models_json: Option<&str>,
     ) -> PyResult<String> {
         run_sweep_pit_json(
             grid_json,
@@ -154,12 +237,13 @@ mod py_bindings {
             n_rollouts,
             seed,
             include_sensitivity,
+            models_json,
         )
         .map_err(PyValueError::new_err)
     }
 
     #[pyfunction]
-    #[pyo3(signature = (grid_json, driver_number, stop1_laps_json, stop1_compounds_json, stop2_laps_json=None, stop2_compounds_json=None, pert_json=None, n_rollouts=300, seed=42, top_k=8))]
+    #[pyo3(signature = (grid_json, driver_number, stop1_laps_json, stop1_compounds_json, stop2_laps_json=None, stop2_compounds_json=None, pert_json=None, n_rollouts=300, seed=42, top_k=8, models_json=None))]
     fn sweep_joint_strategies_json(
         grid_json: &str,
         driver_number: u16,
@@ -171,6 +255,7 @@ mod py_bindings {
         n_rollouts: usize,
         seed: u64,
         top_k: usize,
+        models_json: Option<&str>,
     ) -> PyResult<String> {
         run_sweep_joint_json(
             grid_json,
@@ -183,8 +268,21 @@ mod py_bindings {
             n_rollouts,
             seed,
             top_k,
+            models_json,
         )
         .map_err(PyValueError::new_err)
+    }
+
+    #[pyfunction]
+    fn eval_models_probe_json(
+        models_json: &str,
+        x_pit_json: &str,
+        x_cm_json: &str,
+        x_ov_json: &str,
+        x_sc_json: &str,
+    ) -> PyResult<String> {
+        eval_models_probe(models_json, x_pit_json, x_cm_json, x_ov_json, x_sc_json)
+            .map_err(PyValueError::new_err)
     }
 
     #[pymodule]
@@ -192,6 +290,7 @@ mod py_bindings {
         m.add_function(wrap_pyfunction!(simulate_action_json, m)?)?;
         m.add_function(wrap_pyfunction!(sweep_pit_window_json, m)?)?;
         m.add_function(wrap_pyfunction!(sweep_joint_strategies_json, m)?)?;
+        m.add_function(wrap_pyfunction!(eval_models_probe_json, m)?)?;
         Ok(())
     }
 }
@@ -209,6 +308,7 @@ mod wasm_bindings {
         pert_json: Option<String>,
         n_rollouts: usize,
         seed: u32,
+        models_json: Option<String>,
     ) -> Result<String, JsValue> {
         run_action_json(
             grid_json,
@@ -216,6 +316,7 @@ mod wasm_bindings {
             pert_json.as_deref(),
             n_rollouts,
             u64::from(seed),
+            models_json.as_deref(),
         )
         .map_err(|e| JsValue::from_str(&e))
     }
@@ -231,6 +332,7 @@ mod wasm_bindings {
         n_rollouts: usize,
         seed: u32,
         include_sensitivity: bool,
+        models_json: Option<String>,
     ) -> Result<String, JsValue> {
         run_sweep_pit_json(
             grid_json,
@@ -242,6 +344,7 @@ mod wasm_bindings {
             n_rollouts,
             u64::from(seed),
             include_sensitivity,
+            models_json.as_deref(),
         )
         .map_err(|e| JsValue::from_str(&e))
     }
@@ -258,6 +361,7 @@ mod wasm_bindings {
         n_rollouts: usize,
         seed: u32,
         top_k: usize,
+        models_json: Option<String>,
     ) -> Result<String, JsValue> {
         run_sweep_joint_json(
             grid_json,
@@ -270,6 +374,7 @@ mod wasm_bindings {
             n_rollouts,
             u64::from(seed),
             top_k,
+            models_json.as_deref(),
         )
         .map_err(|e| JsValue::from_str(&e))
     }

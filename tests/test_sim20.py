@@ -5,6 +5,8 @@ from __future__ import annotations
 import itertools
 import math
 from dataclasses import replace
+from datetime import UTC
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -752,3 +754,64 @@ def test_tyre_age_delta_sign_wet_exemption_and_no_alpha_outlier() -> None:
     alphas = [c.alpha_mean for c in grid.cars]
     med_a = float(np.median(alphas))
     assert max(abs(a - med_a) for a in alphas) <= 8.5
+
+
+def test_completed_precutoff_sc_clears_is_neutralized_now(tmp_path: Path) -> None:
+    """Regression test for grid.py:305 flag/current positional mixup."""
+    race = _build_synthetic_race(session_key=9211, total_laps=45, pit_plan={})
+    rdir = tmp_path / f"{race.spec.year}_{race.spec.session_key}_{race.spec.circuit}"
+    rdir.mkdir(parents=True)
+    # Place a completed SC window around lap 12 so the track is green by lap 18.
+    rc_payload = [
+        {
+            "date": "2025-07-06T14:15:00+00:00",
+            "category": "SafetyCar",
+            "flag": None,
+            "message": "SAFETY CAR DEPLOYED",
+            "lap_number": 10,
+        },
+        {
+            "date": "2025-07-06T14:20:00+00:00",
+            "category": "Flag",
+            "flag": "GREEN",
+            "message": "TRACK CLEAR",
+            "lap_number": 13,
+        },
+    ]
+    # Ensure race_control dates fall before decision_lap 18 cutoff_ts
+    cut_ts = max(lp.finish_ts for lp in race.laps if lp.lap_number == 18)
+    import json as _json
+    from datetime import datetime
+
+    rc_payload[0]["date"] = datetime.fromtimestamp(cut_ts - 400.0, tz=UTC).isoformat()
+    rc_payload[1]["date"] = datetime.fromtimestamp(cut_ts - 150.0, tz=UTC).isoformat()
+    (rdir / "race_control.json").write_text(_json.dumps(rc_payload), encoding="utf-8")
+
+    grid = build_sim_grid_at_lap(
+        race,
+        _dummy_priors(),
+        decision_lap=18,
+        target_driver=1,
+        data_dir=tmp_path,
+    )
+    assert grid.is_neutralized_now is False
+
+
+def test_dry_single_compound_receives_fia_penalty_in_sim20() -> None:
+    """Finishing a dry race without using two dry compounds triggers FIA 30s penalty."""
+    grid = _sample_grid()
+    illegal = simulate_20car_rollouts(
+        grid,
+        TargetPitAction(driver_number=1, pit_lap=15, next_compound="MEDIUM"),
+        n_rollouts=100,
+        seed=42,
+    )
+    legal = simulate_20car_rollouts(
+        grid,
+        TargetPitAction(driver_number=1, pit_lap=15, next_compound="HARD"),
+        n_rollouts=100,
+        seed=42,
+    )
+    assert illegal.expected_gap_to_winner_s > legal.expected_gap_to_winner_s + 10.0
+    assert illegal.expected_finish_pos > legal.expected_finish_pos + 1.0
+    assert illegal.expected_points < legal.expected_points - 5.0

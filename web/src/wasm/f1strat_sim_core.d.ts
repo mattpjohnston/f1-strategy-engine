@@ -1,19 +1,19 @@
 /* tslint:disable */
 /* eslint-disable */
 
-export function simulate_action_json(grid_json: string, action_json: string, pert_json: string | null | undefined, n_rollouts: number, seed: number): string;
+export function simulate_action_json(grid_json: string, action_json: string, pert_json: string | null | undefined, n_rollouts: number, seed: number, models_json?: string | null): string;
 
-export function sweep_joint_strategies_json(grid_json: string, driver_number: number, stop1_laps_json: string, stop1_compounds_json: string, stop2_laps_json: string | null | undefined, stop2_compounds_json: string | null | undefined, pert_json: string | null | undefined, n_rollouts: number, seed: number, top_k: number): string;
+export function sweep_joint_strategies_json(grid_json: string, driver_number: number, stop1_laps_json: string, stop1_compounds_json: string, stop2_laps_json: string | null | undefined, stop2_compounds_json: string | null | undefined, pert_json: string | null | undefined, n_rollouts: number, seed: number, top_k: number, models_json?: string | null): string;
 
-export function sweep_pit_window_json(grid_json: string, driver_number: number, candidate_laps_json: string, next_compound: string, actual_pit_lap: number | null | undefined, pert_json: string | null | undefined, n_rollouts: number, seed: number, include_sensitivity: boolean): string;
+export function sweep_pit_window_json(grid_json: string, driver_number: number, candidate_laps_json: string, next_compound: string, actual_pit_lap: number | null | undefined, pert_json: string | null | undefined, n_rollouts: number, seed: number, include_sensitivity: boolean, models_json?: string | null): string;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
-    readonly simulate_action_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
-    readonly sweep_joint_strategies_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number) => [number, number, number, number];
-    readonly sweep_pit_window_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number, number, number];
+    readonly simulate_action_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
+    readonly sweep_joint_strategies_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number) => [number, number, number, number];
+    readonly sweep_pit_window_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;

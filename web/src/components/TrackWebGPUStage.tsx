@@ -27,15 +27,18 @@ const styles = stylex.create({
     position: "relative",
     width: "100%",
     height: "500px",
-    borderRadius: "4px",
+    borderRadius: "8px",
     overflow: "hidden",
     borderWidth: "1px",
     borderStyle: "solid",
     borderColor: tokens.borderSubtle,
-    backgroundColor: "#050608",
+    backgroundColor: "#0c1016",
     "@media (max-width: 720px)": {
       height: "310px",
     },
+  },
+  wrapperLight: {
+    backgroundColor: "#eae6dc",
   },
   wrapperFullBleed: {
     height: "100%",
@@ -48,8 +51,12 @@ const styles = stylex.create({
     inset: 0,
     pointerEvents: "none",
     background:
-      "radial-gradient(ellipse at 60% 45%, transparent 38%, rgba(5, 6, 8, 0.65) 82%, #050608 100%)",
+      "radial-gradient(ellipse at 64% 48%, transparent 32%, rgba(12, 16, 22, 0.72) 80%, #0c1016 100%)",
     zIndex: 1,
+  },
+  vignetteLight: {
+    background:
+      "radial-gradient(ellipse at 64% 48%, rgba(244, 242, 236, 0.12) 26%, rgba(244, 242, 236, 0.78) 76%, #f4f2ec 100%)",
   },
   canvas: {
     position: "absolute",
@@ -70,20 +77,23 @@ const styles = stylex.create({
   },
   badge: {
     position: "absolute",
-    top: "10px",
-    right: "10px",
-    padding: "4px 9px",
+    top: "12px",
+    right: "12px",
+    padding: "4px 10px",
     borderRadius: "999px",
+    fontFamily: "var(--font-mono)",
     fontSize: "11px",
     fontWeight: 600,
-    letterSpacing: "0.04em",
-    color: "#27f4d2",
-    backgroundColor: "rgba(10, 14, 22, 0.84)",
+    color: tokens.accentCyan,
+    backgroundColor: "rgba(12, 16, 22, 0.84)",
     borderWidth: "1px",
     borderStyle: "solid",
-    borderColor: "rgba(39, 244, 210, 0.45)",
+    borderColor: tokens.borderStrong,
     pointerEvents: "none",
     zIndex: 3,
+  },
+  badgeLight: {
+    backgroundColor: "rgba(255, 255, 255, 0.90)",
   },
   zoomRow: {
     position: "absolute",
@@ -861,7 +871,9 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
             }
 
             hCtx.textAlign = "center";
-            hCtx.fillStyle = "rgba(148, 163, 184, 0.82)";
+            hCtx.fillStyle = latest.isLight
+              ? "rgba(51, 65, 85, 0.85)"
+              : "rgba(148, 163, 184, 0.82)";
             hCtx.font = "500 10px ui-sans-serif, system-ui, sans-serif";
             for (const c of prof.callouts) {
               toWorldInto(sampleSplineAtPhase(prof, c.idxFrac), scratchCallout);
@@ -876,14 +888,16 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
             }
 
             hCtx.textAlign = "left";
-            hCtx.fillStyle = "rgba(226, 232, 240, 0.84)";
+            hCtx.fillStyle = latest.isLight
+              ? "rgba(17, 22, 31, 0.88)"
+              : "rgba(226, 232, 240, 0.86)";
             hCtx.font = "600 11px ui-sans-serif, system-ui, sans-serif";
             hCtx.fillText(
               `${prof.name} | ${prof.lengthKm} | ${isWet ? "Wet Track" : "Dry Grip"}`,
               12,
               18,
             );
-            hCtx.fillStyle = "#93c5fd";
+            hCtx.fillStyle = latest.isLight ? "#1d4ed8" : "#93c5fd";
             hCtx.fillText("Blue ghost = simulated pit rejoin", 12, hh - 14);
           }
 
@@ -1043,7 +1057,13 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
   );
 
   return (
-    <div {...stylex.attrs(styles.wrapper, props.fullBleed && styles.wrapperFullBleed)}>
+    <div
+      {...stylex.attrs(
+        styles.wrapper,
+        props.isLightTheme && styles.wrapperLight,
+        props.fullBleed && styles.wrapperFullBleed,
+      )}
+    >
       <canvas
         ref={(el) => {
           glCanvasRef = el;
@@ -1057,7 +1077,9 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
         }}
         {...stylex.attrs(styles.hudCanvas)}
       />
-      {props.fullBleed ? <div {...stylex.attrs(styles.vignette)} /> : null}
+      {props.fullBleed ? (
+        <div {...stylex.attrs(styles.vignette, props.isLightTheme && styles.vignetteLight)} />
+      ) : null}
       <div {...stylex.attrs(styles.zoomRow)}>
         <button
           type="button"
@@ -1082,7 +1104,10 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
           -
         </button>
       </div>
-      <span id="renderer-badge" class="mono" {...stylex.attrs(styles.badge)}>
+      <span
+        id="renderer-badge"
+        {...stylex.attrs(styles.badge, props.isLightTheme && styles.badgeLight)}
+      >
         {rendererLabel()}
       </span>
     </div>

@@ -302,7 +302,7 @@ def build_sim_grid_at_lap(
             rainfall = int(ev.rainfall)
         elif isinstance(ev, RaceControlEvent):
             prev_status = track_status
-            next_status = classify_track_status_event(ev.message, prev_status)
+            next_status = classify_track_status_event(ev.message, ev.flag, prev_status)
             if next_status is not None:
                 track_status = next_status
             if prev_status != "GREEN" and track_status == "GREEN" and ev.lap_number is not None:

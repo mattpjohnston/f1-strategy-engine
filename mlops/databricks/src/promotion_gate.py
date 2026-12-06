@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 from dataclasses import dataclass
-from typing import Literal
+from pathlib import Path
+from typing import Any, Literal
 
 GateStatus = Literal["promoted", "rejected"]
 
@@ -94,27 +96,77 @@ def evaluate_challenger_gate(
     )
 
 
+def _read_eval_json(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        msg = f"Required evaluation artifact missing: {path}"
+        raise FileNotFoundError(msg)
+    loaded = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict):
+        msg = f"Expected JSON object in {path}"
+        raise ValueError(msg)
+    return loaded
+
+
+def evaluate_outputs_directory(outputs_dir: Path) -> list[PromotionDecision]:
+    """Run audited holdout gates directly against generated evaluation reports."""
+    hybrid_data = _read_eval_json(outputs_dir / "eval_hybrid_all86.json")
+    ov_data = _read_eval_json(outputs_dir / "eval_overtake_all86.json")
+    sc_data = _read_eval_json(outputs_dir / "eval_sc_all86.json")
+
+    h_block = hybrid_data["hybrid"]
+    h25_m1 = float(h_block["holdout_2025"]["H5"]["M1_HierarchicalPool"]["crps"])
+    h25_ml1 = float(h_block["holdout_2025"]["H5"]["Hybrid_ML_OnlineACI"]["crps"])
+    h26_m1 = float(h_block["reg_shift_2026"]["H5"]["M1_HierarchicalPool"]["crps"])
+    h26_ml1 = float(h_block["reg_shift_2026"]["H5"]["Hybrid_ML_OnlineACI"]["crps"])
+
+    o_splits = ov_data["overtake"]["splits"]
+    o25_db0 = float(o_splits["holdout_2025"]["delay_models"]["DB0_LinearDelay"]["rmse"])
+    o25_dm1 = float(o_splits["holdout_2025"]["delay_models"]["DM1_TrafficDelayGBDT"]["rmse"])
+    o26_db0 = float(o_splits["reg_shift_2026"]["delay_models"]["DB0_LinearDelay"]["rmse"])
+    o26_dm1 = float(o_splits["reg_shift_2026"]["delay_models"]["DM1_TrafficDelayGBDT"]["rmse"])
+
+    s_splits = sc_data["sc"]["splits"]
+    s25_scb1 = float(s_splits["holdout_2025"]["models"]["SCB1_SimpleLogistic"]["logloss"])
+    s25_scm1 = float(s_splits["holdout_2025"]["models"]["SCM1_DynamicHazardGBDT"]["logloss"])
+    s26_scb1 = float(s_splits["reg_shift_2026"]["models"]["SCB1_SimpleLogistic"]["logloss"])
+    s26_scm1 = float(s_splits["reg_shift_2026"]["models"]["SCM1_DynamicHazardGBDT"]["logloss"])
+
+    return [
+        evaluate_challenger_gate(
+            champion=HoldoutMetrics("M1-v2", "CRPS", unseen_2025=h25_m1, reg_shift_2026=h26_m1),
+            challenger=HoldoutMetrics("ML-1", "CRPS", unseen_2025=h25_ml1, reg_shift_2026=h26_ml1),
+        ),
+        evaluate_challenger_gate(
+            champion=HoldoutMetrics("DB0", "RMSE", unseen_2025=o25_db0, reg_shift_2026=o26_db0),
+            challenger=HoldoutMetrics("DM1", "RMSE", unseen_2025=o25_dm1, reg_shift_2026=o26_dm1),
+        ),
+        evaluate_challenger_gate(
+            champion=HoldoutMetrics(
+                "SCB1", "LogLoss", unseen_2025=s25_scb1, reg_shift_2026=s26_scb1
+            ),
+            challenger=HoldoutMetrics(
+                "ML-4 GBDT", "LogLoss", unseen_2025=s25_scm1, reg_shift_2026=s26_scm1
+            ),
+        ),
+    ]
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Dry-run CLI demonstrating the ML-1 (promoted) and ML-4 (rejected) gates."""
+    """Evaluate all challenger gates against real evaluation JSON artifacts."""
     parser = argparse.ArgumentParser(description="F1 Unity Catalog challenger gate")
     parser.add_argument("--catalog", default="f1_strategy_lab")
     parser.add_argument("--schema", default="causal_strategy")
+    parser.add_argument("--outputs-dir", type=Path, default=Path("outputs"))
     args = parser.parse_args(argv)
 
-    ml1_verdict = evaluate_challenger_gate(
-        champion=HoldoutMetrics("M1-v2", "CRPS", unseen_2025=0.475, reg_shift_2026=0.751),
-        challenger=HoldoutMetrics("ML-1", "CRPS", unseen_2025=0.443, reg_shift_2026=0.724),
-    )
-    ml4_verdict = evaluate_challenger_gate(
-        champion=HoldoutMetrics("SCB1", "LogLoss", unseen_2025=0.2677, reg_shift_2026=0.2030),
-        challenger=HoldoutMetrics(
-            "ML-4 GBDT", "LogLoss", unseen_2025=0.3029, reg_shift_2026=0.2349
-        ),
-    )
+    verdicts = evaluate_outputs_directory(args.outputs_dir)
+    for v in verdicts:
+        print(f"[{args.catalog}.{args.schema}] {v.status}: {v.reason}")
 
-    print(f"[{args.catalog}.{args.schema}] {ml1_verdict.status}: {ml1_verdict.reason}")
-    print(f"[{args.catalog}.{args.schema}] {ml4_verdict.status}: {ml4_verdict.reason}")
-    return 0
+    # Promoted production models must pass their own holdout gates
+    # (negative gates like DM1/ML-4 intentionally remain rejected).
+    ml1 = verdicts[0]
+    return 0 if ml1.status == "promoted" else 1
 
 
 if __name__ == "__main__":

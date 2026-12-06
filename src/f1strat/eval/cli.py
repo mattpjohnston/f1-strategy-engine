@@ -49,6 +49,7 @@ from f1strat.models.pit_policy import (
     evaluate_pit_trigger_benchmark,
 )
 from f1strat.models.sc_hazard import SCHazardModelBundle, evaluate_sc_hazard_benchmark
+from f1strat.models.serialize import write_sim_models_json
 from f1strat.sim.replay import run_causal_case_study
 from f1strat.sim.sim20 import (
     SimModelBundle,
@@ -699,15 +700,34 @@ def _load_benchmark_cards(out_dir: Path) -> tuple[float, list[BenchmarkCardMetri
     def _fmt_overtake(sp_name: str) -> str:
         sd = _as_dict(ov_splits.get(sp_name))
         pm = _as_dict(_as_dict(sd.get("pass_models")).get("OM1_OvertakeGBDT"))
-        dm = _as_dict(_as_dict(sd.get("delay_models")).get("DM1_TrafficDelayGBDT"))
-        bd = _as_dict(sd.get("boot_dm1_minus_db0"))
-        if not pm or not dm:
+        pb = _as_dict(_as_dict(sd.get("pass_models")).get("OB0_SimpleLogistic"))
+        if not pm:
             return "Run overtake --all-cached"
-        return (
-            f"ROC {_as_float(pm.get('roc_auc'), 0.0):.3f}, "
-            f"Delay MAE {_as_float(dm.get('mae'), 0.0):.3f}s "
-            f"({_as_float(bd.get('mae_diff'), 0.0):+.3f}s)"
-        )
+        d_ll = _as_float(pm.get("logloss"), 0.0) - _as_float(pb.get("logloss"), 0.0)
+        roc = _as_float(pm.get("roc_auc"), 0.0)
+        ll = _as_float(pm.get("logloss"), 0.0)
+        return f"ROC {roc:.3f}, LL {ll:.4f} ({d_ll:+.3f})"
+
+    def _fmt_delay(sp_name: str) -> str:
+        sd = _as_dict(ov_splits.get(sp_name))
+        dm = _as_dict(_as_dict(sd.get("delay_models")).get("DM1_TrafficDelayGBDT"))
+        db = _as_dict(_as_dict(sd.get("delay_models")).get("DB0_LinearDelay"))
+        bd = _as_dict(sd.get("boot_dm1_minus_db0"))
+        if not dm or not db:
+            return "Run overtake --all-cached"
+        db_mae = _as_float(db.get("mae"), 0.0)
+        dm_mae = _as_float(dm.get("mae"), 0.0)
+        diff = _as_float(bd.get("mae_diff"), 0.0)
+        return f"DB0 MAE {db_mae:.3f}s vs DM1 {dm_mae:.3f}s ({diff:+.3f}s)"
+
+    dm_25 = _as_dict(_as_dict(ov_splits.get("holdout_2025")).get("boot_dm1_minus_db0"))
+    dm_26 = _as_dict(_as_dict(ov_splits.get("reg_shift_2026")).get("boot_dm1_minus_db0"))
+    dm_passed = (
+        _as_float(dm_25.get("mae_diff"), 1.0) < 0.0
+        and _as_float(dm_26.get("mae_diff"), 1.0) < 0.0
+        and _as_float(dm_25.get("rmse_diff"), 1.0) < 0.0
+        and _as_float(dm_26.get("rmse_diff"), 1.0) < 0.0
+    )
 
     sc_splits = _as_dict(
         _as_dict(_read_json_dict(out_dir / "eval_sc_all86.json").get("sc")).get("splits")
@@ -780,11 +800,18 @@ def _load_benchmark_cards(out_dir: Path) -> tuple[float, list[BenchmarkCardMetri
             verdict="PASSED",
         ),
         BenchmarkCardMetric(
-            model_id="ML-3 Overtake + Delay",
-            task="Per-lap pass prob & blocked traffic delay",
+            model_id="ML-3A Overtake Prob (OM1)",
+            task="Per-lap pass probability (OOF Platt)",
             split_2025=_fmt_overtake("holdout_2025"),
             split_2026=_fmt_overtake("reg_shift_2026"),
             verdict="PASSED",
+        ),
+        BenchmarkCardMetric(
+            model_id="ML-3B Traffic Delay (DM1 vs DB0)",
+            task="Blocked-lap time loss (DB0 linear promoted)",
+            split_2025=_fmt_delay("holdout_2025"),
+            split_2026=_fmt_delay("reg_shift_2026"),
+            verdict="PASSED" if dm_passed else "NEGATIVE_REJECTED",
         ),
         BenchmarkCardMetric(
             model_id="ML-4 SC/VSC Hazard",
@@ -883,6 +910,14 @@ def run_export_suite(
     manifest_path = bundle_dir / "benchmark_manifest.json"
     manifest_path.write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
     print(f"  Exported {manifest_path} ({manifest_path.stat().st_size / 1024:.1f} KB)", flush=True)
+    sim_models_path = write_sim_models_json(
+        SimModelBundle(pit_policy=pit_b, overtake=ov_b, sc_hazard=sc_b),
+        bundle_dir / "sim_models.json",
+    )
+    print(
+        f"  Exported {sim_models_path} ({sim_models_path.stat().st_size / 1024:.1f} KB)",
+        flush=True,
+    )
     return {"bundle_dir": str(bundle_dir), "files": exported_sizes}
 
 

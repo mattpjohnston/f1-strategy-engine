@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/solid-router";
-import { PitWallCommand } from "../components/PitWallCommand";
+import { PitWallWorkspace } from "../components/PitWallWorkspace";
 
 export const Route = createFileRoute("/pit-wall")({
-  component: PitWallCommand,
+  component: PitWallWorkspace,
 });

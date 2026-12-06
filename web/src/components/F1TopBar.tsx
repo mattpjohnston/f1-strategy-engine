@@ -1,22 +1,31 @@
 import * as stylex from "@stylexjs/stylex";
-import { Link } from "@tanstack/solid-router";
 import type { JSX } from "@solidjs/web";
+import { Link } from "@tanstack/solid-router";
 import { tokens } from "../styles/tokens.stylex";
 
 export interface F1TopBarProps {
-  activeRoute: "story" | "pitwall";
+  activeRoute: "home" | "lab1" | "pitwall";
   isLightTheme: boolean;
   onToggleTheme: () => void;
   extraControls?: JSX.Element;
-  scrollProgressRef?: (el: HTMLDivElement) => void;
 }
+
+const ROUTE_SUBTITLES: Record<F1TopBarProps["activeRoute"], string> = {
+  home: "Platform Guide",
+  lab1: "Lab 1 Pit Strategy",
+  pitwall: "Grand Prix Pit Wall",
+};
 
 const s = stylex.create({
   header: {
+    position: "sticky",
+    top: 0,
+    zIndex: 40,
     borderBottomWidth: "1px",
     borderBottomStyle: "solid",
     borderBottomColor: tokens.borderSubtle,
     backgroundColor: tokens.bgPanel,
+    backdropFilter: "blur(14px)",
     padding: "9px 24px",
     "@media (max-width: 720px)": {
       padding: "8px 14px",
@@ -29,34 +38,25 @@ const s = stylex.create({
     flexWrap: "wrap",
     justifyContent: "space-between",
     alignItems: "center",
-    gap: "10px",
+    gap: "12px",
   },
   brandWrap: {
     display: "flex",
-    alignItems: "center",
-    gap: "10px",
-  },
-  badge: {
-    display: "inline-flex",
-    alignItems: "center",
-    padding: "2px 8px",
-    borderRadius: "2px",
-    backgroundColor: tokens.accentRed,
-    color: "#ffffff",
-    fontFamily: "var(--font-display)",
-    fontSize: "13px",
-    fontWeight: 800,
-    letterSpacing: "0.06em",
-    textDecoration: "none",
+    alignItems: "baseline",
+    gap: "12px",
   },
   title: {
     margin: 0,
     fontFamily: "var(--font-display)",
-    fontSize: "19px",
-    fontWeight: 800,
-    letterSpacing: "0.01em",
+    fontSize: "22px",
+    fontWeight: 700,
+    letterSpacing: "-0.01em",
     color: tokens.textPrimary,
     textDecoration: "none",
+  },
+  sub: {
+    fontSize: "12.5px",
+    color: tokens.textMuted,
   },
   controlsRow: {
     display: "flex",
@@ -75,10 +75,10 @@ const s = stylex.create({
     gap: "2px",
   },
   navLink: {
-    padding: "4px 12px",
+    padding: "5px 12px",
     borderRadius: "999px",
     color: tokens.textMuted,
-    fontSize: "12px",
+    fontSize: "12.5px",
     fontWeight: 600,
     textDecoration: "none",
   },
@@ -87,7 +87,7 @@ const s = stylex.create({
     color: tokens.textPrimary,
   },
   btnOutline: {
-    padding: "5px 11px",
+    padding: "5px 12px",
     borderRadius: "999px",
     borderWidth: "1px",
     borderStyle: "solid",
@@ -102,51 +102,52 @@ const s = stylex.create({
 
 export function F1TopBar(props: F1TopBarProps) {
   return (
-    <header class="flagship-header" {...stylex.attrs(s.header)}>
-      <div
-        id="scroll-progress"
-        ref={(el) => {
-          props.scrollProgressRef?.(el);
-        }}
-        aria-hidden="true"
-      />
+    <header {...stylex.attrs(s.header)}>
       <div {...stylex.attrs(s.inner)}>
         <div {...stylex.attrs(s.brandWrap)}>
-          <Link to="/" {...stylex.attrs(s.badge)}>
-            APEX WALL
-          </Link>
           <Link to="/" {...stylex.attrs(s.title)}>
-            Causal F1 Strategy Studio
+            Apex Wall
           </Link>
+          <span {...stylex.attrs(s.sub)}>{ROUTE_SUBTITLES[props.activeRoute]}</span>
         </div>
 
-        <nav {...stylex.attrs(s.controlsRow)} aria-label="Primary studio navigation">
+        <nav aria-label="Studio navigation" {...stylex.attrs(s.controlsRow)}>
           <div {...stylex.attrs(s.navGroup)}>
             <Link
+              id="nav-home"
               to="/"
-              id="nav-story"
-              {...stylex.attrs(s.navLink, props.activeRoute === "story" && s.navLinkActive)}
+              aria-current={props.activeRoute === "home" ? "page" : undefined}
+              {...stylex.attrs(s.navLink, props.activeRoute === "home" && s.navLinkActive)}
             >
-              Story &amp; Lab
+              Guide
             </Link>
             <Link
-              to="/pit-wall"
+              id="nav-lab1"
+              to="/labs/pit-strategy"
+              aria-current={props.activeRoute === "lab1" ? "page" : undefined}
+              {...stylex.attrs(s.navLink, props.activeRoute === "lab1" && s.navLinkActive)}
+            >
+              Lab 1 Strategy
+            </Link>
+            <Link
               id="nav-pitwall"
+              to="/pit-wall"
+              aria-current={props.activeRoute === "pitwall" ? "page" : undefined}
               {...stylex.attrs(s.navLink, props.activeRoute === "pitwall" && s.navLinkActive)}
             >
-              Live Pit Wall
+              Pit Wall
             </Link>
           </div>
 
           {props.extraControls}
 
           <button
-            type="button"
             id="theme-toggle"
+            type="button"
             {...stylex.attrs(s.btnOutline)}
             onClick={() => props.onToggleTheme()}
           >
-            {props.isLightTheme ? "Dark pit wall" : "Light sheet"}
+            {props.isLightTheme ? "Dark Slate" : "Paddock Paper"}
           </button>
         </nav>
       </div>

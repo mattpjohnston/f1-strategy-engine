@@ -9,6 +9,7 @@ export interface ProgressSnapshotV1 {
   labId: "f1-strategy-lab";
   updatedAt: string;
   decisions: Record<string, MasteryEntry>;
+  preferences: Record<string, string>;
 }
 
 export interface StorageLike {
@@ -19,6 +20,7 @@ export interface StorageLike {
 export interface ProgressStore {
   load(): Promise<ProgressSnapshotV1>;
   recordDecision(missionId: string, chosenOption: string): Promise<ProgressSnapshotV1>;
+  setPreference(key: string, value: string): Promise<ProgressSnapshotV1>;
 }
 
 function createEmptySnapshot(nowIso: string = new Date().toISOString()): ProgressSnapshotV1 {
@@ -27,6 +29,7 @@ function createEmptySnapshot(nowIso: string = new Date().toISOString()): Progres
     labId: "f1-strategy-lab",
     updatedAt: nowIso,
     decisions: {},
+    preferences: {},
   };
 }
 
@@ -53,11 +56,18 @@ function parseSnapshot(raw: string): ProgressSnapshotV1 {
       }
     }
   }
+  const preferences: Record<string, string> = {};
+  if (obj.preferences && typeof obj.preferences === "object") {
+    for (const [k, v] of Object.entries(obj.preferences)) {
+      if (typeof v === "string") preferences[k] = v;
+    }
+  }
   return {
     schemaVersion: 1,
     labId: "f1-strategy-lab",
     updatedAt: typeof obj.updatedAt === "string" ? obj.updatedAt : new Date().toISOString(),
     decisions,
+    preferences,
   };
 }
 
@@ -128,6 +138,20 @@ export function createLocalProgressStore(
             updatedAt: nowIso,
             attempts: (prevEntry?.attempts ?? 0) + 1,
           },
+        },
+      };
+      saveSync(next);
+      return next;
+    },
+    async setPreference(key, value) {
+      const prev = loadSync();
+      const nowIso = new Date().toISOString();
+      const next: ProgressSnapshotV1 = {
+        ...prev,
+        updatedAt: nowIso,
+        preferences: {
+          ...prev.preferences,
+          [key]: value,
         },
       };
       saveSync(next);

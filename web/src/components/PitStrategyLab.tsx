@@ -1,6 +1,6 @@
 import * as stylex from "@stylexjs/stylex";
 import { Link } from "@tanstack/solid-router";
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { LEARN_CHAPTERS } from "../data/stories";
 import { createLocalProgressStore, type ProgressSnapshotV1 } from "../lib/progressStore";
 import {
@@ -11,23 +11,60 @@ import {
   exportSocraticMarkdown,
 } from "../lib/socratic";
 import { tokens } from "../styles/tokens.stylex";
-import type { CaseStudyAuditBundle, PitWindowRegretCurve } from "../types";
+import type {
+  BenchmarkManifestBundle,
+  CaseStudyAuditBundle,
+  DryCompound,
+  PitWindowRegretCurve,
+} from "../types";
 import type { WasmSweepError, WasmSweepRequest, WasmSweepResponse } from "../workers/sim.worker";
 
-export interface LearnSectionProps {
+export interface PitStrategyLabProps {
   activeBundle?: CaseStudyAuditBundle | null;
+  manifest?: BenchmarkManifestBundle | null;
   onSelectRaceSlug?: (slug: string) => void;
 }
 
 const progressStore = createLocalProgressStore();
 
-const CHAPTER_FORMULA: Record<string, string> = {
-  "ch1-causal": "∀ event ∈ snapshot(L):  event_ts ≤ T_cutoff(L)   (lap_end stripped)",
-  "ch2-pace": "y_t = α + β·tyre_age − f_burn·lap_t + wake(gap) + ε_t",
-  "ch3-rivals": "p_cal = σ(a · logit(p_gbdt) + b)   fit strictly OOF by race",
-  "ch4-negative": "LL_unseen(ML-4) = 0.303  >  LL_unseen(SCB1) = 0.268  → REJECT",
-  "ch5-sim20": "Var(ΔPts | shared ω) ≪ Var(Pts_A) + Var(Pts_B)   [3×–5× lower]",
-};
+const GLOSSARY_TERMS = [
+  {
+    id: "pop-causal",
+    term: "Strictly causal",
+    summary:
+      "Every prediction at lap L only reads timestamps on or before lap L. Future stint end laps are stripped at file load.",
+  },
+  {
+    id: "pop-undercut",
+    term: "Undercut",
+    summary:
+      "Pitting earlier than a rival onto faster fresh tyres so one rapid out-lap overturns the track gap while they stay on worn rubber.",
+  },
+  {
+    id: "pop-crps",
+    term: "CRPS",
+    summary:
+      "Continuous Ranked Probability Score evaluates both the center prediction and spread calibration of a full distribution.",
+  },
+  {
+    id: "pop-aci",
+    term: "Online ACI",
+    summary:
+      "Adaptive Conformal Inference adjusts lower and upper error quantile margins lap by lap to target 80% coverage.",
+  },
+  {
+    id: "pop-crn",
+    term: "Common Random Numbers",
+    summary:
+      "Replaying candidate pit strategies against the exact same synthetic future shocks cuts comparison noise by 3x to 5x.",
+  },
+  {
+    id: "pop-gate",
+    term: "Promotion gate",
+    summary:
+      "An automated out-of-sample check in Databricks MLflow that blocks any model failing unseen 2025 or 2026 benchmarks.",
+  },
+] as const;
 
 const CHAPTER_CHECKS: Record<
   string,
@@ -42,95 +79,95 @@ const CHAPTER_CHECKS: Record<
     options: [
       {
         id: "future",
-        label: "It leaks how long the driver will stay out before that lap has happened.",
+        label: "It reveals how long the driver will stay out before that lap happens.",
         correct: true,
       },
       {
         id: "units",
-        label: "It mixes milliseconds with seconds during tyre compound encoding.",
+        label: "It mixes milliseconds with seconds during tyre encoding.",
         correct: false,
       },
     ],
-    why: "A lap-10 forecast cannot know whether the driver ends up boxing on lap 14 or lap 26.",
+    why: "A Lap 11 decision engine cannot see whether the driver later pits on Lap 14 or Lap 26.",
   },
   "ch2-pace": {
     prompt:
-      "Checkpoint: Lap times sit dead flat (0.00 s/lap) for 15 laps while fuel burns −0.06 s/lap. What is rubber wear doing?",
+      "Checkpoint: Lap times sit flat (0.00 s/lap) over 15 laps while fuel burn speeds the car by 0.06 s/lap. What is rubber wear doing?",
     options: [
       {
         id: "offsetting",
-        label: "Tyres are degrading +0.06 s/lap, masked lap-for-lap by lighter fuel.",
+        label: "Tyres are losing +0.06 s/lap, masked lap-for-lap by lighter fuel.",
         correct: true,
       },
       {
         id: "zero",
-        label: "Rubber wear is 0.00 s/lap because net lap time did not change.",
+        label: "Rubber wear is zero because raw lap time stayed flat.",
         correct: false,
       },
     ],
-    why: "Observed slope equals true rubber degradation minus fuel-burn weight gain.",
+    why: "Net lap slope equals true tyre degradation minus fuel-burn weight improvement.",
   },
   "ch3-rivals": {
-    prompt: "Checkpoint: What happens in Sim20 when uncalibrated GBDT pit probs run 1.25× high?",
+    prompt: "Checkpoint: What happens in Sim20 when uncalibrated GBDT pit odds run 1.25x too high?",
     options: [
       {
         id: "stampede",
-        label: "Midfield rivals phantom-box too early, exaggerating undercut traffic.",
+        label: "Simulated midfield rivals pit prematurely, distorting rejoin traffic.",
         correct: true,
       },
       {
         id: "laptime",
-        label: "Single-lap fuel burn priors drift upward during Safety Cars.",
+        label: "Fuel burn coefficients reverse direction during Safety Cars.",
         correct: false,
       },
     ],
-    why: "Overconfident rival box probabilities distort Monte Carlo rejoin gaps and pit windows.",
+    why: "Overconfident rival box hazards trigger false midfield pit waves that warp traffic calculations.",
   },
   "ch4-negative": {
-    prompt: "Checkpoint: Why keep ML-4 rejected instead of tuning depth on 2025/2026 test races?",
+    prompt: "Checkpoint: Why keep DM1 and ML-4 rejected instead of tuning depth on 2026 holdouts?",
     options: [
       {
         id: "leaktest",
-        label: "Tuning against holdout turns the evaluation set into training data.",
+        label: "Tuning against the holdout leaks evaluation data into model selection.",
         correct: true,
       },
       {
         id: "speed",
-        label: "GBDT inference cannot compile inside Python 3.12.",
+        label: "Trees cannot be serialized to Rust WebAssembly.",
         correct: false,
       },
     ],
-    why: "True generalization requires locking an honest holdout gate that rejects overfitting.",
+    why: "True generalization requires trusting a strict promotion gate even when it rejects a flagship model.",
   },
   "ch5-sim20": {
-    prompt: "Checkpoint: Why run L12 vs L14 counterfactuals under identical random seeds (CRN)?",
+    prompt: "Checkpoint: Why evaluate Lap 12 vs Lap 14 under Common Random Numbers (CRN)?",
     options: [
       {
         id: "variance",
-        label: "Shared Safety Car & lap noise cancels out, isolating strategic ΔE[pts].",
+        label: "Paired Safety Car and noise shocks cancel out, exposing net strategic delta.",
         correct: true,
       },
       {
         id: "deterministic",
-        label: "Zero stochastic variance exists in Formula 1 overtaking.",
+        label: "Formula 1 race outcomes contain zero random variance.",
         correct: false,
       },
     ],
-    why: "Subtracting paired futures cuts Monte Carlo comparison variance by 3×–5×.",
+    why: "Subtracting paired synthetic futures focuses the Monte Carlo budget purely on decision differences.",
   },
 };
 
-const styles = stylex.create({
+const s = stylex.create({
   section: {
-    maxWidth: "1200px",
+    maxWidth: "1220px",
     margin: "0 auto",
-    padding: "56px 28px 80px",
+    padding: "36px 28px 84px",
     display: "flex",
     flexDirection: "column",
-    gap: "44px",
+    gap: "36px",
     "@media (max-width: 720px)": {
-      padding: "36px 16px 56px",
-      gap: "32px",
+      padding: "24px 16px 60px",
+      gap: "24px",
     },
   },
   header: {
@@ -139,31 +176,56 @@ const styles = stylex.create({
     justifyContent: "space-between",
     alignItems: "flex-end",
     gap: "16px",
-    paddingBottom: "22px",
+    paddingBottom: "20px",
     borderBottomWidth: "1px",
     borderBottomStyle: "solid",
     borderBottomColor: tokens.borderSubtle,
   },
-  headerActions: {
-    display: "flex",
-    flexWrap: "wrap",
-    gap: "8px",
-  },
-  h2: {
+  h1: {
     margin: 0,
     fontFamily: "var(--font-display)",
-    fontSize: "clamp(2rem, 3.8vw, 3rem)",
-    fontWeight: 800,
+    fontSize: "clamp(2.1rem, 3.8vw, 3.1rem)",
+    fontWeight: 700,
     letterSpacing: "-0.02em",
     lineHeight: 1.0,
     color: tokens.textPrimary,
   },
   sub: {
     margin: "8px 0 0",
-    fontSize: "16px",
+    fontSize: "15.5px",
     lineHeight: 1.6,
-    maxWidth: "56ch",
+    maxWidth: "60ch",
     color: tokens.textMuted,
+  },
+  actionsRow: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: "8px",
+  },
+  depthSwitch: {
+    display: "inline-flex",
+    padding: "2px",
+    borderRadius: "999px",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: tokens.borderStrong,
+    backgroundColor: tokens.bgElevated,
+    gap: "2px",
+  },
+  depthBtn: {
+    borderWidth: 0,
+    borderRadius: "999px",
+    padding: "5px 11px",
+    fontSize: "12px",
+    fontWeight: 600,
+    backgroundColor: "transparent",
+    color: tokens.textMuted,
+    cursor: "pointer",
+  },
+  depthBtnActive: {
+    backgroundColor: tokens.bgSurface,
+    color: tokens.textPrimary,
   },
   toggleBtn: {
     padding: "7px 14px",
@@ -176,34 +238,68 @@ const styles = stylex.create({
     fontSize: "12.5px",
     fontWeight: 600,
     cursor: "pointer",
+    textDecoration: "none",
   },
   accentBtn: {
-    padding: "7px 15px",
+    padding: "7px 14px",
     borderRadius: "999px",
     borderWidth: "1px",
     borderStyle: "solid",
-    borderColor: tokens.accentCyan,
-    backgroundColor: "rgba(0, 210, 190, 0.14)",
+    borderColor: tokens.accentBlue,
+    backgroundColor: tokens.wallSimBg,
     color: tokens.textPrimary,
     fontSize: "12.5px",
     fontWeight: 600,
     cursor: "pointer",
   },
-  scenarioBand: {
-    paddingBottom: "36px",
-    borderBottomWidth: "1px",
-    borderBottomStyle: "solid",
-    borderBottomColor: tokens.borderSubtle,
+  glossaryBar: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: "8px",
+  },
+  glossaryBtn: {
+    padding: "4px 10px",
+    borderRadius: "999px",
+    borderWidth: "1px",
+    borderStyle: "dashed",
+    borderColor: tokens.borderStrong,
+    backgroundColor: tokens.bgSurface,
+    color: tokens.accentCyan,
+    fontSize: "12px",
+    fontWeight: 600,
+    cursor: "pointer",
+  },
+  popoverBox: {
+    maxWidth: "340px",
+    padding: "14px 16px",
+    borderRadius: "10px",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: tokens.accentBlue,
+    backgroundColor: tokens.bgSurface,
+    color: tokens.textPrimary,
+    boxShadow: "0 12px 32px rgba(0, 0, 0, 0.22)",
+    fontSize: "13.5px",
+    lineHeight: 1.55,
+  },
+  cardPanel: {
+    padding: "20px",
+    borderRadius: "10px",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: tokens.borderSubtle,
+    backgroundColor: tokens.bgSurface,
     display: "flex",
     flexDirection: "column",
-    gap: "16px",
+    gap: "14px",
   },
   scenarioHead: {
     display: "flex",
     flexWrap: "wrap",
     justifyContent: "space-between",
-    alignItems: "flex-end",
-    gap: "14px",
+    alignItems: "flex-start",
+    gap: "12px",
   },
   pillRow: {
     display: "flex",
@@ -211,35 +307,35 @@ const styles = stylex.create({
     gap: "6px",
   },
   pillBtn: {
-    padding: "6px 12px",
+    padding: "5px 11px",
     borderRadius: "999px",
     borderWidth: "1px",
     borderStyle: "solid",
-    borderColor: tokens.borderStrong,
-    backgroundColor: "transparent",
+    borderColor: tokens.borderSubtle,
+    backgroundColor: tokens.bgPanel,
     color: tokens.textMuted,
     fontSize: "12px",
     fontWeight: 600,
     cursor: "pointer",
   },
   pillBtnActive: {
-    borderColor: tokens.accentCyan,
+    borderColor: tokens.accentBlue,
+    backgroundColor: tokens.wallSimBg,
     color: tokens.textPrimary,
-    backgroundColor: "rgba(0, 210, 190, 0.12)",
   },
   optionsGrid: {
     display: "grid",
     gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))",
-    gap: "12px",
+    gap: "10px",
   },
   optionCard: {
     textAlign: "left",
-    padding: "14px 16px",
+    padding: "13px 15px",
     borderRadius: "8px",
     borderWidth: "1px",
     borderStyle: "solid",
     borderColor: tokens.borderSubtle,
-    backgroundColor: tokens.bgSurface,
+    backgroundColor: tokens.bgPanel,
     color: tokens.textPrimary,
     cursor: "pointer",
     display: "flex",
@@ -248,106 +344,20 @@ const styles = stylex.create({
   },
   optionCardSelected: {
     borderColor: tokens.accentCyan,
-    backgroundColor: "rgba(0, 210, 190, 0.09)",
+    backgroundColor: tokens.bgElevated,
   },
   verdictStrip: {
-    padding: "16px 20px",
-    borderLeftWidth: "3px",
-    borderLeftStyle: "solid",
-    borderLeftColor: tokens.accentBlue,
-    backgroundColor: tokens.wallSimBg,
-    display: "flex",
-    flexDirection: "column",
-    gap: "10px",
-    fontSize: "14px",
-  },
-  chapterRow: {
-    paddingBottom: "44px",
-    borderBottomWidth: "1px",
-    borderBottomStyle: "solid",
-    borderBottomColor: tokens.borderSubtle,
-    display: "grid",
-    gridTemplateColumns: "minmax(0, 1.05fr) minmax(0, 0.95fr)",
-    gap: "36px",
-    alignItems: "start",
-    "@media (max-width: 900px)": {
-      gridTemplateColumns: "1fr",
-      gap: "20px",
-    },
-  },
-  chapterTitle: {
-    margin: 0,
-    fontFamily: "var(--font-display)",
-    fontSize: "26px",
-    fontWeight: 800,
-    lineHeight: 1.08,
-    color: tokens.textPrimary,
-  },
-  proseCol: {
-    display: "flex",
-    flexDirection: "column",
-    gap: "14px",
-    maxWidth: "54ch",
-  },
-  visualCol: {
-    padding: "18px 0 0",
-    display: "flex",
-    flexDirection: "column",
-    gap: "14px",
-  },
-  formulaBox: {
-    margin: 0,
-    padding: "10px 14px",
-    borderLeftWidth: "2px",
-    borderLeftStyle: "solid",
-    borderLeftColor: tokens.accentCyan,
-    backgroundColor: tokens.bgSurface,
-    fontFamily: "var(--font-mono)",
-    fontSize: "12.5px",
-    color: tokens.accentCyan,
-    whiteSpace: "pre-wrap",
-  },
-  checkBox: {
-    paddingTop: "10px",
-    borderTopWidth: "1px",
-    borderTopStyle: "solid",
-    borderTopColor: tokens.borderSubtle,
-    display: "flex",
-    flexDirection: "column",
-    gap: "8px",
-    fontSize: "13px",
-  },
-  choiceBtn: {
-    textAlign: "left",
-    padding: "8px 12px",
-    borderRadius: "6px",
+    padding: "14px 16px",
+    borderRadius: "8px",
     borderWidth: "1px",
     borderStyle: "solid",
     borderColor: tokens.borderStrong,
-    backgroundColor: tokens.bgSurface,
-    color: tokens.textPrimary,
-    fontSize: "13px",
-    cursor: "pointer",
-  },
-  choiceCorrect: {
-    borderColor: tokens.accentGreen,
-    color: tokens.accentGreen,
-  },
-  choiceWrong: {
-    borderColor: tokens.accentRed,
-    color: tokens.accentRed,
-  },
-  blockText: {
-    margin: 0,
-    fontSize: "15.5px",
-    lineHeight: 1.65,
-    color: tokens.textPrimary,
-  },
-  mutedText: {
-    margin: 0,
-    fontSize: "13.5px",
+    backgroundColor: tokens.bgPanel,
+    display: "flex",
+    flexDirection: "column",
+    gap: "8px",
+    fontSize: "14px",
     lineHeight: 1.55,
-    color: tokens.textMuted,
   },
   wasmStrip: {
     display: "grid",
@@ -362,7 +372,102 @@ const styles = stylex.create({
     borderWidth: "1px",
     borderStyle: "solid",
     borderColor: tokens.borderSubtle,
+    fontFamily: "var(--font-mono)",
+    fontVariantNumeric: "tabular-nums",
     fontSize: "12.5px",
+  },
+  chapterRow: {
+    padding: "24px 0",
+    borderBottomWidth: "1px",
+    borderBottomStyle: "solid",
+    borderBottomColor: tokens.borderSubtle,
+    display: "grid",
+    gridTemplateColumns: "1.15fr 0.85fr",
+    gap: "28px",
+    alignItems: "start",
+    "@media (max-width: 900px)": {
+      gridTemplateColumns: "1fr",
+    },
+  },
+  proseCol: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "12px",
+  },
+  visualCol: {
+    padding: "16px",
+    borderRadius: "10px",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: tokens.borderSubtle,
+    backgroundColor: tokens.bgSurface,
+    display: "flex",
+    flexDirection: "column",
+    gap: "12px",
+  },
+  chapterTitle: {
+    margin: 0,
+    fontFamily: "var(--font-display)",
+    fontSize: "clamp(1.45rem, 2.3vw, 1.9rem)",
+    fontWeight: 700,
+    lineHeight: 1.15,
+    color: tokens.textPrimary,
+  },
+  leadText: {
+    margin: 0,
+    fontSize: "15.5px",
+    lineHeight: 1.58,
+    color: tokens.textPrimary,
+  },
+  mutedText: {
+    margin: 0,
+    fontSize: "13.5px",
+    lineHeight: 1.55,
+    color: tokens.textMuted,
+  },
+  formulaBox: {
+    margin: 0,
+    padding: "10px 12px",
+    borderLeftWidth: "3px",
+    borderLeftStyle: "solid",
+    borderLeftColor: tokens.accentBlue,
+    backgroundColor: tokens.bgElevated,
+    fontFamily: "var(--font-mono)",
+    fontSize: "12px",
+    lineHeight: 1.5,
+    color: tokens.textPrimary,
+    whiteSpace: "pre-wrap",
+  },
+  checkBox: {
+    padding: "12px 14px",
+    borderRadius: "8px",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: tokens.borderSubtle,
+    backgroundColor: tokens.bgSurface,
+    display: "flex",
+    flexDirection: "column",
+    gap: "8px",
+  },
+  choiceBtn: {
+    textAlign: "left",
+    padding: "9px 12px",
+    borderRadius: "6px",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: tokens.borderStrong,
+    backgroundColor: tokens.bgPanel,
+    color: tokens.textPrimary,
+    fontSize: "13px",
+    cursor: "pointer",
+  },
+  choiceCorrect: {
+    borderColor: tokens.accentGreen,
+    color: tokens.accentGreen,
+  },
+  choiceWrong: {
+    borderColor: tokens.accentRed,
+    color: tokens.accentRed,
   },
   linkRow: {
     display: "flex",
@@ -373,18 +478,18 @@ const styles = stylex.create({
     fontSize: "13px",
   },
   extLink: {
-    color: tokens.accentCyan,
+    color: tokens.accentBlue,
     textDecoration: "none",
     fontWeight: 600,
   },
   bridgesRow: {
     display: "grid",
     gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
-    gap: "24px",
+    gap: "20px",
   },
   dialogDrawer: {
     margin: "0 0 0 auto",
-    width: "min(420px, 92vw)",
+    width: "min(440px, 92vw)",
     maxWidth: "none",
     height: "100dvh",
     maxHeight: "none",
@@ -408,11 +513,12 @@ const styles = stylex.create({
   },
 });
 
-export function LearnSection(props: LearnSectionProps) {
+export function PitStrategyLab(props: PitStrategyLabProps) {
   let drawerEl: HTMLDialogElement | undefined;
   let workerRef: Worker | null = null;
   let workerSeq = 0;
 
+  const [depthMode, setDepthMode] = createSignal<"plain" | "engineer">("plain");
   const [activeScenarioId, setActiveScenarioId] = createSignal(PIT_WALL_SCENARIOS[0].id);
   const [decisions, setDecisions] = createSignal<Record<string, string>>({});
   const [copiedMsg, setCopiedMsg] = createSignal(false);
@@ -430,6 +536,7 @@ export function LearnSection(props: LearnSectionProps) {
   const [wasmModeTag, setWasmModeTag] = createSignal<string>("");
   const [wasmCurve, setWasmCurve] = createSignal<PitWindowRegretCurve | null>(null);
   const [wasmElapsed, setWasmElapsed] = createSignal<number | null>(null);
+  const [wasmError, setWasmError] = createSignal<string | null>(null);
 
   const decisionsFromSnapshot = (snap: ProgressSnapshotV1): Record<string, string> => {
     const out: Record<string, string> = {};
@@ -442,6 +549,9 @@ export function LearnSection(props: LearnSectionProps) {
   onSettled(() => {
     void progressStore.load().then((snap) => {
       setDecisions(decisionsFromSnapshot(snap));
+      if (snap.preferences?.["depthMode"] === "engineer") {
+        setDepthMode("engineer");
+      }
     });
 
     const worker = new Worker(new URL("../workers/sim.worker.ts", import.meta.url), {
@@ -452,9 +562,16 @@ export function LearnSection(props: LearnSectionProps) {
       if (msg.requestId !== workerSeq) return;
       setWasmRunning(false);
       if (msg.ok) {
+        setWasmError(null);
         setWasmCurve(msg.curve);
         setWasmElapsed(msg.elapsedMs);
+      } else {
+        setWasmError(msg.error);
       }
+    };
+    worker.onerror = (err) => {
+      setWasmRunning(false);
+      setWasmError(err.message || "WASM worker failed.");
     };
     workerRef = worker;
 
@@ -464,34 +581,58 @@ export function LearnSection(props: LearnSectionProps) {
     };
   });
 
+  createEffect(
+    () => props.activeBundle?.slug,
+    (slug) => {
+      if (!slug) return;
+      const matching = PIT_WALL_SCENARIOS.find((sc) => sc.raceKey === slug);
+      if (matching) setActiveScenarioId(matching.id);
+      setWasmCurve(null);
+      setWasmElapsed(null);
+    },
+  );
+
   const activeScenario = createMemo(
-    () => PIT_WALL_SCENARIOS.find((s) => s.id === activeScenarioId()) ?? PIT_WALL_SCENARIOS[0],
+    () => PIT_WALL_SCENARIOS.find((sc) => sc.id === activeScenarioId()) ?? PIT_WALL_SCENARIOS[0],
   );
   const chosenOptionId = createMemo(() => decisions()[activeScenario().id] ?? null);
   const completedCount = createMemo(
-    () => PIT_WALL_SCENARIOS.filter((s) => Boolean(decisions()[s.id])).length,
+    () => PIT_WALL_SCENARIOS.filter((sc) => Boolean(decisions()[sc.id])).length,
   );
   const trueRubberDeg = createMemo(() => observedSlopeSPerLap() + fuelBurnSPerLap());
 
+  const setAndSaveDepth = (next: "plain" | "engineer") => {
+    setDepthMode(next);
+    void progressStore.setPreference("depthMode", next);
+  };
+
   const runLearnWasmSweep = (rivalMult: number, tag: string) => {
-    const grid = props.activeBundle?.sim_grid;
+    const bundle = props.activeBundle;
+    const grid = bundle?.sim_grid;
     if (!grid || !workerRef) return;
     setWasmRunning(true);
+    setWasmError(null);
     setWasmModeTag(tag);
     workerSeq += 1;
 
-    const dl = grid.decision_lap;
-    const maxL = grid.total_laps - 3;
-    const cands = [dl + 1, dl + 3, dl + 5, dl + 7, dl + 9].filter((lap) => lap <= maxL);
+    // Pass exact bundle candidate laps and target nextCompound so Lab 1 agrees with Pit Wall
+    const bundleLaps = bundle.regret_curve.options
+      .map((o) => o.candidate_pit_lap)
+      .filter((lap): lap is number => lap !== null);
+    const nextCompound: DryCompound = bundle.regret_curve.options[0]?.next_compound ?? "MEDIUM";
+
     const req: WasmSweepRequest = {
       requestId: workerSeq,
       grid,
-      driverNumber: props.activeBundle?.target_driver_number ?? grid.cars[0]?.driver_number ?? 81,
-      candidatePitLaps: cands.length > 0 ? cands : [dl + 2, dl + 4],
-      nextCompound: "MEDIUM",
-      actualPitLap: props.activeBundle?.actual_pit_lap ?? null,
+      driverNumber: bundle.target_driver_number ?? grid.cars[0]?.driver_number ?? 81,
+      candidatePitLaps:
+        bundleLaps.length > 0 ? bundleLaps : [grid.decision_lap + 2, grid.decision_lap + 4],
+      nextCompound,
+      actualPitLap: bundle.actual_pit_lap ?? null,
       stop2Laps: null,
       stop2Compounds: null,
+      includeJoint: false,
+      includeSensitivity: false,
       perturbation: {
         compound_offset_shift_s: 0.0,
         sc_hazard_multiplier: 1.0,
@@ -543,7 +684,7 @@ export function LearnSection(props: LearnSectionProps) {
       subskills: [
         {
           subskillId: "F1.1",
-          label: "Causal boundaries & lap_end leakage prevention",
+          label: "Causal boundaries and lap_end leakage prevention",
           level: leakageOn() ? 2 : 3,
           lens: "ds_ml",
         },
@@ -591,66 +732,111 @@ export function LearnSection(props: LearnSectionProps) {
     return { obsPts, fuelPts, wearPts };
   });
 
+  const activeVerdictSummary = createMemo(() => {
+    const bundle = props.activeBundle;
+    const sc = activeScenario();
+    if (bundle && bundle.slug === sc.raceKey) {
+      const bestLap = bundle.regret_curve.best_pit_lap;
+      const bestPts = bundle.regret_curve.best_expected_points;
+      return `Active bundle (${bundle.circuit} ${bundle.year}) sweeps laps ${bundle.regret_curve.options.map((o) => `L${o.candidate_pit_lap}`).join(", ")} (best exported Python rollout: L${bestLap ?? "-"} at ${bestPts.toFixed(2)} E[pts]).`;
+    }
+    return sc.crnVerdict;
+  });
+
   return (
     <section
       id="learn-section"
-      {...stylex.attrs(styles.section)}
-      aria-label="First-principles strategy studio"
+      {...stylex.attrs(s.section)}
+      aria-label="Lab 1 Causal Pit Strategy Studio"
     >
-      <div {...stylex.attrs(styles.header)}>
+      <div {...stylex.attrs(s.header)}>
         <div>
-          <h2 {...stylex.attrs(styles.h2)}>Act I · Decide Blind on the Pit Wall</h2>
-          <p {...stylex.attrs(styles.sub)}>
-            Commit to a real Grand Prix undercut call before unlocking the 20-car Rust/WASM
-            counterfactual curve, then stress-test each assumption below.
+          <h1 {...stylex.attrs(s.h1)}>Lab 1 | Causal Pit Strategy and Machine Learning</h1>
+          <p {...stylex.attrs(s.sub)}>
+            Make a pit-wall decision before seeing the simulator verdict, then inspect how causal
+            boundaries, Kalman pace filtering, calibration, honest negative gates, and Rust/WASM
+            rollouts fit together.
           </p>
         </div>
-        <div {...stylex.attrs(styles.headerActions)}>
+
+        <div {...stylex.attrs(s.actionsRow)}>
+          <div {...stylex.attrs(s.depthSwitch)} role="group" aria-label="Explanation depth">
+            <button
+              type="button"
+              {...stylex.attrs(s.depthBtn, depthMode() === "plain" && s.depthBtnActive)}
+              aria-pressed={depthMode() === "plain" ? "true" : "false"}
+              onClick={() => setAndSaveDepth("plain")}
+            >
+              Plain English
+            </button>
+            <button
+              type="button"
+              {...stylex.attrs(s.depthBtn, depthMode() === "engineer" && s.depthBtnActive)}
+              aria-pressed={depthMode() === "engineer" ? "true" : "false"}
+              onClick={() => setAndSaveDepth("engineer")}
+            >
+              Engineer
+            </button>
+          </div>
           <button
             type="button"
             class="btn-copy-socratic"
-            {...stylex.attrs(styles.toggleBtn)}
+            {...stylex.attrs(s.toggleBtn)}
             onClick={() => void copySocraticPacket()}
           >
             {copiedMsg() ? "Copied Socratic Packet" : "Copy Socratic Packet"}
           </button>
           <button
             type="button"
-            {...stylex.attrs(styles.accentBtn)}
+            {...stylex.attrs(s.accentBtn)}
             onClick={() => drawerEl?.showModal()}
           >
             Mastery ({completedCount() + checkSolvedCount()}/9)
           </button>
-          <Link
-            to="/pit-wall"
-            {...stylex.attrs(styles.toggleBtn)}
-            style={{ "text-decoration": "none" }}
-          >
-            Open Live Pit Wall
+          <Link to="/pit-wall" {...stylex.attrs(s.toggleBtn)}>
+            Open Pit Wall
           </Link>
         </div>
       </div>
 
-      {/* Act I: Productive Failure Decision + Live Rust/WASM Verification */}
-      <div id="pit-wall-scenarios" {...stylex.attrs(styles.scenarioBand)}>
-        <div {...stylex.attrs(styles.scenarioHead)}>
+      {/* Inline Plain-English Glossary using native popover="auto" */}
+      <div {...stylex.attrs(s.glossaryBar)} aria-label="Key terms glossary">
+        <span {...stylex.attrs(s.mutedText)}>Quick glossary:</span>
+        <For each={GLOSSARY_TERMS}>
+          {(item) => (
+            <>
+              <button type="button" popovertarget={item.id} {...stylex.attrs(s.glossaryBtn)}>
+                {item.term}
+              </button>
+              <div id={item.id} popover="auto" {...stylex.attrs(s.popoverBox)}>
+                <strong>{item.term}:</strong> {item.summary}
+              </div>
+            </>
+          )}
+        </For>
+      </div>
+
+      {/* Act I: Blind Decision + Live Rust/WASM Verification */}
+      <section
+        id="pit-wall-scenarios"
+        {...stylex.attrs(s.cardPanel)}
+        aria-label="Predict before seeing"
+      >
+        <div {...stylex.attrs(s.scenarioHead)}>
           <div>
-            <p {...stylex.attrs(styles.blockText)}>
+            <p {...stylex.attrs(s.leadText)}>
               <strong>
                 {activeScenario().title} ({completedCount()}/{PIT_WALL_SCENARIOS.length} logged)
               </strong>
             </p>
-            <p {...stylex.attrs(styles.mutedText)}>{activeScenario().prompt}</p>
+            <p {...stylex.attrs(s.mutedText)}>{activeScenario().prompt}</p>
           </div>
-          <div {...stylex.attrs(styles.pillRow)}>
+          <div {...stylex.attrs(s.pillRow)}>
             <For each={PIT_WALL_SCENARIOS}>
               {(sc) => (
                 <button
                   type="button"
-                  {...stylex.attrs(
-                    styles.pillBtn,
-                    sc.id === activeScenarioId() && styles.pillBtnActive,
-                  )}
+                  {...stylex.attrs(s.pillBtn, sc.id === activeScenarioId() && s.pillBtnActive)}
                   onClick={() => {
                     setActiveScenarioId(sc.id);
                     props.onSelectRaceSlug?.(sc.raceKey);
@@ -663,19 +849,16 @@ export function LearnSection(props: LearnSectionProps) {
           </div>
         </div>
 
-        <div {...stylex.attrs(styles.optionsGrid)}>
+        <div {...stylex.attrs(s.optionsGrid)}>
           <For each={activeScenario().options}>
             {(opt) => (
               <button
                 type="button"
-                {...stylex.attrs(
-                  styles.optionCard,
-                  chosenOptionId() === opt.id && styles.optionCardSelected,
-                )}
+                {...stylex.attrs(s.optionCard, chosenOptionId() === opt.id && s.optionCardSelected)}
                 onClick={() => commitDecision(opt.id)}
               >
                 <strong>{opt.label}</strong>
-                <span {...stylex.attrs(styles.mutedText)}>{opt.summary}</span>
+                <span {...stylex.attrs(s.mutedText)}>{opt.summary}</span>
               </button>
             )}
           </For>
@@ -683,18 +866,18 @@ export function LearnSection(props: LearnSectionProps) {
 
         <Show when={chosenOptionId()}>
           {(picked) => (
-            <div id="pf-verdict-box" {...stylex.attrs(styles.verdictStrip)}>
-              <div {...stylex.attrs(styles.linkRow)}>
+            <div id="pf-verdict-box" {...stylex.attrs(s.verdictStrip)}>
+              <div {...stylex.attrs(s.linkRow)}>
                 <strong>
                   {picked() === activeScenario().recommendedId
-                    ? "Aligned with Causal Engine + Race History"
-                    : "Counterfactual Trade-Off Revealed"}
+                    ? "Aligned with causal engine and race outcome"
+                    : "Counterfactual trade-off revealed"}
                 </strong>
                 <Show when={props.activeBundle?.sim_grid}>
                   <button
                     type="button"
                     id="btn-verify-learn-wasm"
-                    {...stylex.attrs(styles.accentBtn)}
+                    {...stylex.attrs(s.accentBtn)}
                     disabled={wasmRunning()}
                     onClick={() =>
                       runLearnWasmSweep(
@@ -710,25 +893,28 @@ export function LearnSection(props: LearnSectionProps) {
                 </Show>
               </div>
               <span>
-                <strong>CRN Verdict:</strong> {activeScenario().crnVerdict}
+                <strong>Simulation summary:</strong> {activeVerdictSummary()}
               </span>
               <span>
-                <strong>Actual Outcome:</strong> {activeScenario().actualOutcome}
+                <strong>Actual race history:</strong> {activeScenario().actualOutcome}
               </span>
+              <Show when={wasmError()}>
+                {(err) => <span {...stylex.attrs(s.mutedText)}>Worker error: {err()}</span>}
+              </Show>
               <Show when={wasmCurve()}>
                 {(curve) => (
                   <div id="learn-wasm-results">
-                    <span {...stylex.attrs(styles.mutedText)}>
-                      Live Rust/WASM ({wasmModeTag()} · {wasmElapsed()?.toFixed(1)} ms) — Best:{" "}
+                    <span {...stylex.attrs(s.mutedText)}>
+                      Live Rust/WASM ({wasmModeTag()} | {wasmElapsed()?.toFixed(1)} ms) | Best:{" "}
                       <strong>L{curve().best_pit_lap ?? "-"}</strong> (
                       {curve().best_expected_points.toFixed(2)} E[pts])
                     </span>
-                    <div {...stylex.attrs(styles.wasmStrip)}>
+                    <div {...stylex.attrs(s.wasmStrip)}>
                       <For each={curve().options}>
                         {(opt) => (
-                          <div {...stylex.attrs(styles.wasmCell)}>
+                          <div {...stylex.attrs(s.wasmCell)}>
                             <strong>L{opt.candidate_pit_lap ?? "-"}</strong>:{" "}
-                            {opt.expected_points.toFixed(1)} pts
+                            {opt.expected_points.toFixed(2)} pts
                           </div>
                         )}
                       </For>
@@ -739,41 +925,45 @@ export function LearnSection(props: LearnSectionProps) {
             </div>
           )}
         </Show>
-      </div>
+      </section>
 
-      {/* Act II: 5 Serene Unboxed Editorial Concept Chapters */}
+      {/* Act II: 5 Interactive Modules */}
       <div id="learn-chapters">
         <For each={LEARN_CHAPTERS}>
           {(ch) => {
             const check = CHAPTER_CHECKS[ch.id];
 
             return (
-              <section data-learn-chapter={ch.id} {...stylex.attrs(styles.chapterRow)}>
-                <div {...stylex.attrs(styles.proseCol)}>
-                  <h3 {...stylex.attrs(styles.chapterTitle)}>{ch.title}</h3>
-                  <p {...stylex.attrs(styles.mutedText)}>{ch.lead}</p>
-                  <p {...stylex.attrs(styles.blockText)}>{ch.intuition}</p>
-                  <p {...stylex.attrs(styles.mutedText)}>{ch.f1Moment}</p>
+              <section data-learn-chapter={ch.id} {...stylex.attrs(s.chapterRow)}>
+                <div {...stylex.attrs(s.proseCol)}>
+                  <h2 {...stylex.attrs(s.chapterTitle)}>{ch.title}</h2>
+                  <p {...stylex.attrs(s.leadText)}>{ch.plainLead}</p>
+                  <p {...stylex.attrs(s.mutedText)}>
+                    {depthMode() === "plain" ? ch.plainBody : ch.f1Moment}
+                  </p>
 
-                  <Show when={CHAPTER_FORMULA[ch.id]}>
-                    {(formula) => <pre {...stylex.attrs(styles.formulaBox)}>{formula()}</pre>}
+                  <Show when={depthMode() === "engineer"}>
+                    <pre {...stylex.attrs(s.formulaBox)}>{ch.engineerMath}</pre>
+                    <p {...stylex.attrs(s.mutedText)}>
+                      <strong>Naive trap:</strong> {ch.naiveFailure}
+                    </p>
                   </Show>
 
                   <Show when={check}>
-                    <div {...stylex.attrs(styles.checkBox)}>
+                    <div {...stylex.attrs(s.checkBox)}>
                       <strong>{check.prompt}</strong>
                       <For each={check.options}>
                         {(opt) => (
                           <button
                             type="button"
                             {...stylex.attrs(
-                              styles.choiceBtn,
+                              s.choiceBtn,
                               decisions()[`f1-check-${ch.id}`] === opt.id &&
                                 opt.correct &&
-                                styles.choiceCorrect,
+                                s.choiceCorrect,
                               decisions()[`f1-check-${ch.id}`] === opt.id &&
                                 !opt.correct &&
-                                styles.choiceWrong,
+                                s.choiceWrong,
                             )}
                             onClick={() => commitCheck(ch.id, opt.id)}
                           >
@@ -782,89 +972,89 @@ export function LearnSection(props: LearnSectionProps) {
                         )}
                       </For>
                       <Show when={decisions()[`f1-check-${ch.id}`]}>
-                        <p {...stylex.attrs(styles.mutedText)}>{check.why}</p>
+                        <p {...stylex.attrs(s.mutedText)}>{check.why}</p>
                       </Show>
                     </div>
                   </Show>
 
                   <Show when={KAGGLE_LEARN_BY_CHAPTER[ch.id]}>
                     {(kl) => (
-                      <div {...stylex.attrs(styles.linkRow)}>
+                      <div {...stylex.attrs(s.linkRow)}>
                         <a
                           href={kl().url}
                           target="_blank"
                           rel="noreferrer"
-                          {...stylex.attrs(styles.extLink)}
+                          {...stylex.attrs(s.extLink)}
                         >
                           Practice next: {kl().label}
                         </a>
-                        <span {...stylex.attrs(styles.mutedText)}>{ch.proof86}</span>
+                        <span {...stylex.attrs(s.mutedText)}>{ch.proof86}</span>
                       </div>
                     )}
                   </Show>
                 </div>
 
-                {/* Borderless Interactive Visual / WASM Experiment */}
-                <div {...stylex.attrs(styles.visualCol)}>
+                {/* Interactive Concept Diagram / Live Control */}
+                <div {...stylex.attrs(s.visualCol)}>
                   <Show when={ch.id === "ch1-causal"}>
-                    <strong>Causal Timeline Wall vs Future lap_end Leakage</strong>
+                    <strong>Causal Timeline Boundary vs Future lap_end Leakage</strong>
                     <svg viewBox="0 0 320 110" width="100%" aria-label="Causal cutoff timeline">
-                      <line x1="20" y1="65" x2="300" y2="65" stroke="#3b4a62" stroke-width="2" />
+                      <line x1="20" y1="65" x2="300" y2="65" stroke="#64748b" stroke-width="2" />
                       <line
                         x1="150"
                         y1="14"
                         x2="150"
                         y2="96"
-                        stroke={leakageOn() ? "#ff1e2d" : "#00d2be"}
+                        stroke={leakageOn() ? "#b91c1c" : "#0f766e"}
                         stroke-width="2.5"
                         stroke-dasharray="4 3"
                       />
-                      <text x="20" y="84" fill="#959fb1" font-size="10">
+                      <text x="20" y="84" fill="currentColor" font-size="10" opacity="0.7">
                         Lap 1
                       </text>
                       <text
                         x="154"
                         y="24"
-                        fill={leakageOn() ? "#ff1e2d" : "#00d2be"}
+                        fill={leakageOn() ? "#b91c1c" : "#0f766e"}
                         font-size="10"
                       >
-                        Decision Cutoff L11
+                        Cutoff Lap 11
                       </text>
-                      <text x="266" y="84" fill="#959fb1" font-size="10">
+                      <text x="266" y="84" fill="currentColor" font-size="10" opacity="0.7">
                         Lap 57
                       </text>
                       <path
                         d="M 45 55 Q 95 28 144 55"
                         fill="none"
-                        stroke="#00d2be"
+                        stroke="#0f766e"
                         stroke-width="2"
                       />
                       <Show when={leakageOn()}>
                         <path
                           d="M 248 55 Q 198 20 156 55"
                           fill="none"
-                          stroke="#ff1e2d"
+                          stroke="#b91c1c"
                           stroke-width="2.5"
                         />
-                        <text x="166" y="40" fill="#ff1e2d" font-size="10">
-                          Illegal lap_end peek!
+                        <text x="164" y="40" fill="#b91c1c" font-size="10">
+                          Illegal lap_end peek
                         </text>
                       </Show>
                     </svg>
                     <button
                       type="button"
-                      {...stylex.attrs(styles.toggleBtn)}
+                      {...stylex.attrs(s.toggleBtn)}
                       onClick={() => setLeakageOn((v) => !v)}
                     >
                       {leakageOn()
                         ? "Leakage: ON (Fake -0.45s backtest illusion)"
-                        : "Leakage: OFF (Causal 2025 CRPS 0.443)"}
+                        : "Leakage: OFF (Causal 2025 CRPS 0.439)"}
                     </button>
                   </Show>
 
                   <Show when={ch.id === "ch2-pace"}>
                     <strong>
-                      Fuel Burn vs Hidden Rubber Degradation (+{trueRubberDeg().toFixed(2)} s/lap)
+                      Fuel Burn vs True Rubber Degradation (+{trueRubberDeg().toFixed(2)} s/lap)
                     </strong>
                     <svg
                       viewBox="0 0 300 130"
@@ -876,35 +1066,35 @@ export function LearnSection(props: LearnSectionProps) {
                         y1="66"
                         x2="280"
                         y2="66"
-                        stroke="#3b4a62"
+                        stroke="#64748b"
                         stroke-dasharray="3 3"
                       />
                       <polyline
                         fill="none"
-                        stroke="#38bdf8"
+                        stroke="#1d4ed8"
                         stroke-width="2"
                         points={ch2ChartData().fuelPts}
                       />
                       <polyline
                         fill="none"
-                        stroke="#94a3b8"
+                        stroke="#64748b"
                         stroke-width="2"
                         points={ch2ChartData().obsPts}
                       />
                       <polyline
                         fill="none"
-                        stroke="#ff8000"
+                        stroke="#c25900"
                         stroke-width="2.5"
                         points={ch2ChartData().wearPts}
                       />
-                      <text x="20" y="16" fill="#ff8000" font-size="10">
-                        Orange = True rubber loss
+                      <text x="20" y="16" fill="#c25900" font-size="10">
+                        Amber = True rubber wear
                       </text>
-                      <text x="175" y="16" fill="#38bdf8" font-size="10">
-                        Blue = Fuel gain
+                      <text x="172" y="16" fill="#1d4ed8" font-size="10">
+                        Blue = Fuel weight gain
                       </text>
                     </svg>
-                    <label {...stylex.attrs(styles.mutedText)}>
+                    <label {...stylex.attrs(s.mutedText)}>
                       Observed lap slope: {observedSlopeSPerLap().toFixed(2)} s/lap
                       <input
                         type="range"
@@ -915,7 +1105,7 @@ export function LearnSection(props: LearnSectionProps) {
                         onInput={(e) => setObservedSlopeSPerLap(Number(e.currentTarget.value))}
                       />
                     </label>
-                    <label {...stylex.attrs(styles.mutedText)}>
+                    <label {...stylex.attrs(s.mutedText)}>
                       Fuel weight gain: -{fuelBurnSPerLap().toFixed(2)} s/lap
                       <input
                         type="range"
@@ -929,7 +1119,7 @@ export function LearnSection(props: LearnSectionProps) {
                   </Show>
 
                   <Show when={ch.id === "ch3-rivals"}>
-                    <strong>Reliability Curve &amp; Sabotaged Rival Cover in Rust/WASM</strong>
+                    <strong>Reliability Curve and Sabotaged Rival Cover in WASM</strong>
                     <svg
                       viewBox="0 0 280 120"
                       width="100%"
@@ -940,12 +1130,12 @@ export function LearnSection(props: LearnSectionProps) {
                         y1="100"
                         x2="240"
                         y2="16"
-                        stroke="#475569"
+                        stroke="#64748b"
                         stroke-dasharray="4 3"
                       />
                       <polyline
                         fill="none"
-                        stroke={plattCalibrated() ? "#00d2be" : "#ff1e2d"}
+                        stroke={plattCalibrated() ? "#0f766e" : "#b91c1c"}
                         stroke-width="2.5"
                         points={
                           plattCalibrated()
@@ -953,34 +1143,34 @@ export function LearnSection(props: LearnSectionProps) {
                             : "24,100 78,91 132,76 186,58 240,36"
                         }
                       />
-                      <text x="24" y="16" fill="#959fb1" font-size="10">
+                      <text x="24" y="16" fill="currentColor" font-size="10" opacity="0.75">
                         Dashed = Perfect p_actual = p_pred (ECE:{" "}
                         {plattCalibrated() ? "0.004" : "0.089"})
                       </text>
                     </svg>
-                    <div {...stylex.attrs(styles.linkRow)}>
+                    <div {...stylex.attrs(s.linkRow)}>
                       <button
                         type="button"
-                        {...stylex.attrs(styles.toggleBtn)}
+                        {...stylex.attrs(s.toggleBtn)}
                         onClick={() => setPlattCalibrated((v) => !v)}
                       >
-                        {plattCalibrated() ? "Platt Scaling: ON" : "Platt Scaling: OFF (1.25×)"}
+                        {plattCalibrated() ? "Platt Scaling: ON" : "Platt Scaling: OFF (1.25x)"}
                       </button>
                       <Show when={props.activeBundle?.sim_grid}>
                         <button
                           type="button"
-                          {...stylex.attrs(styles.accentBtn)}
+                          {...stylex.attrs(s.accentBtn)}
                           disabled={wasmRunning()}
-                          onClick={() => runLearnWasmSweep(1.45, "Sabotaged 1.45× Rival Undercut")}
+                          onClick={() => runLearnWasmSweep(1.45, "Sabotaged 1.45x Rival Undercut")}
                         >
-                          Test 1.45× Rival Panic in WASM
+                          Test 1.45x rival panic in WASM
                         </button>
                       </Show>
                     </div>
                   </Show>
 
                   <Show when={ch.id === "ch4-negative"}>
-                    <strong>Holdout Gate: SCB1 Regularized Prior vs Rejected ML-4 GBDT</strong>
+                    <strong>Holdout Gate: SCB1 Prior vs Rejected ML-4 GBDT</strong>
                     <svg viewBox="0 0 300 110" width="100%" aria-label="Model LogLoss comparison">
                       <rect
                         x="28"
@@ -988,9 +1178,9 @@ export function LearnSection(props: LearnSectionProps) {
                         width={scSplitView() === "train" ? 110 : 128}
                         height="24"
                         rx="3"
-                        fill="#00d2be"
+                        fill="#0f766e"
                       />
-                      <text x="166" y="48" fill="#f4f5f7" font-size="11">
+                      <text x="166" y="48" fill="currentColor" font-size="11">
                         SCB1 Prior ({scSplitView() === "train" ? "0.241" : "0.268"} LL)
                       </text>
                       <rect
@@ -999,20 +1189,20 @@ export function LearnSection(props: LearnSectionProps) {
                         width={scSplitView() === "train" ? 72 : 162}
                         height="24"
                         rx="3"
-                        fill={scSplitView() === "train" ? "#3b82f6" : "#ff1e2d"}
+                        fill={scSplitView() === "train" ? "#1d4ed8" : "#b91c1c"}
                       />
-                      <text x="198" y="82" fill="#f4f5f7" font-size="11">
+                      <text x="198" y="82" fill="currentColor" font-size="11">
                         ML-4 GBDT ({scSplitView() === "train" ? "0.184" : "0.303"} LL)
                       </text>
                     </svg>
                     <button
                       type="button"
-                      {...stylex.attrs(styles.toggleBtn)}
+                      {...stylex.attrs(s.toggleBtn)}
                       onClick={() => setScSplitView((v) => (v === "unseen" ? "train" : "unseen"))}
                     >
                       {scSplitView() === "unseen"
                         ? "Showing: Unseen 2025 Holdout (ML-4 Rejected)"
-                        : "Showing: In-Sample 2023-24 Train (Illusion)"}
+                        : "Showing: In-Sample 2023-24 Train (Overfit)"}
                     </button>
                   </Show>
 
@@ -1024,12 +1214,12 @@ export function LearnSection(props: LearnSectionProps) {
                         y1="55"
                         x2="280"
                         y2="55"
-                        stroke="#475569"
+                        stroke="#64748b"
                         stroke-dasharray="3 3"
                       />
                       <polyline
                         fill="none"
-                        stroke={crnPaired() ? "#00d2be" : "#f59e0b"}
+                        stroke={crnPaired() ? "#0f766e" : "#c25900"}
                         stroke-width="2.5"
                         points={
                           crnPaired()
@@ -1037,19 +1227,19 @@ export function LearnSection(props: LearnSectionProps) {
                             : "20,84 72,26 124,78 176,34 228,88 280,29"
                         }
                       />
-                      <text x="20" y="20" fill="#959fb1" font-size="10">
+                      <text x="20" y="20" fill="currentColor" font-size="10" opacity="0.75">
                         {crnPaired()
-                          ? "Paired CRN ΔPts (clean strategic signal)"
-                          : "Independent seeds (SC shocks swamp signal)"}
+                          ? "Paired CRN delta pts (clean strategic edge)"
+                          : "Independent seeds (SC noise hides signal)"}
                       </text>
                     </svg>
                     <button
                       type="button"
-                      {...stylex.attrs(styles.toggleBtn)}
+                      {...stylex.attrs(s.toggleBtn)}
                       onClick={() => setCrnPaired((v) => !v)}
                     >
                       {crnPaired()
-                        ? "CRN Seeds: Paired (3×-5× Variance Cut)"
+                        ? "CRN Seeds: Paired (3x to 5x Variance Cut)"
                         : "Independent Seeds (Noisy)"}
                     </button>
                   </Show>
@@ -1061,47 +1251,45 @@ export function LearnSection(props: LearnSectionProps) {
       </div>
 
       {/* Cross-Project Bridges */}
-      <div {...stylex.attrs(styles.bridgesRow)} aria-label="Cross-lab physics and space links">
-        <For each={F1_CROSS_LAB_LINKS}>
-          {(link) => (
-            <div>
-              <strong>{link.label}</strong>
-              <p {...stylex.attrs(styles.mutedText)}>{link.whyVisit}</p>
-              <a href={link.url} target="_blank" rel="noreferrer" {...stylex.attrs(styles.extLink)}>
-                Open Principia Observatory ({link.topicSlug})
-              </a>
-            </div>
-          )}
-        </For>
-      </div>
+      <section {...stylex.attrs(s.cardPanel)} aria-label="Cross-lab physics and space links">
+        <div {...stylex.attrs(s.bridgesRow)}>
+          <For each={F1_CROSS_LAB_LINKS}>
+            {(link) => (
+              <div>
+                <strong>{link.label}</strong>
+                <p {...stylex.attrs(s.mutedText)}>{link.whyVisit}</p>
+                <a href={link.url} target="_blank" rel="noreferrer" {...stylex.attrs(s.extLink)}>
+                  Explore {link.targetProject} ({link.topicSlug})
+                </a>
+              </div>
+            )}
+          </For>
+        </div>
+      </section>
 
-      {/* Top-Layer Native <dialog> Mastery & Calibration Drawer */}
+      {/* Native <dialog> Mastery & Calibration Drawer */}
       <dialog
         ref={(el) => {
           drawerEl = el;
         }}
-        {...stylex.attrs(styles.dialogDrawer)}
+        {...stylex.attrs(s.dialogDrawer)}
         aria-label="F1 Strategy Mastery and Calibration"
         onClick={(ev) => {
           if (ev.target === drawerEl) drawerEl?.close();
         }}
       >
-        <div {...stylex.attrs(styles.linkRow)}>
-          <h3 style={{ margin: 0 }}>Mastery &amp; Calibration (0–5)</h3>
-          <button
-            type="button"
-            {...stylex.attrs(styles.toggleBtn)}
-            onClick={() => drawerEl?.close()}
-          >
+        <div {...stylex.attrs(s.linkRow)}>
+          <h3 style={{ margin: 0 }}>Mastery and Calibration (0-5)</h3>
+          <button type="button" {...stylex.attrs(s.toggleBtn)} onClick={() => drawerEl?.close()}>
             Close
           </button>
         </div>
-        <p {...stylex.attrs(styles.mutedText)}>
-          Pit-Wall Calls decided:{" "}
+        <p {...stylex.attrs(s.mutedText)}>
+          Pit-wall calls decided:{" "}
           <strong>
             {completedCount()}/{PIT_WALL_SCENARIOS.length}
           </strong>{" "}
-          · Checkpoints passed:{" "}
+          | Checkpoints passed:{" "}
           <strong>
             {checkSolvedCount()}/{LEARN_CHAPTERS.length}
           </strong>
@@ -1118,16 +1306,13 @@ export function LearnSection(props: LearnSectionProps) {
               };
               const lvl = () => (checkOk() ? (completedCount() > 0 ? 4 : 3) : 1);
               return (
-                <div {...stylex.attrs(styles.checkBox)}>
-                  <div {...stylex.attrs(styles.linkRow)}>
-                    <strong>{ch.title.slice(0, 38)}</strong>
+                <div {...stylex.attrs(s.checkBox)}>
+                  <div {...stylex.attrs(s.linkRow)}>
+                    <strong>{ch.title}</strong>
                     <span>Level {lvl()}/5</span>
                   </div>
-                  <div {...stylex.attrs(styles.barTrack)}>
-                    <div
-                      {...stylex.attrs(styles.barFill)}
-                      style={{ width: `${(lvl() / 5) * 100}%` }}
-                    />
+                  <div {...stylex.attrs(s.barTrack)}>
+                    <div {...stylex.attrs(s.barFill)} style={{ width: `${(lvl() / 5) * 100}%` }} />
                   </div>
                 </div>
               );

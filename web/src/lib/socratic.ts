@@ -1,4 +1,4 @@
-export type EntryLens = "ds_ml" | "simulation" | "mlops";
+export type EntryLens = "ds_ml" | "f1_strategy" | "mlops" | "simulation";
 
 export interface AuthoritativeSource {
   readonly title: string;
@@ -98,27 +98,19 @@ export const F1_SOURCES: readonly AuthoritativeSource[] = [
 export const F1_CROSS_LAB_LINKS: readonly CrossLabLink[] = [
   {
     targetProject: "space-physics-lab",
-    topicSlug: "lab-01-orbits-ekf",
+    topicSlug: "labs/orbital-mechanics",
     label: "Nonlinear Orbital EKF & Joseph Covariance Calibration",
     whyVisit:
-      "Compare F1's linear Bayesian Kalman pace filter (M1-v2) against nonlinear gravity-gradient EKF tracking on polar radar pings.",
-    url: "https://github.com/mattpjohnston/space-physics-lab#lab-1",
+      "Compare linear Bayesian Kalman pace filtering (M1-v2) against nonlinear gravity-gradient EKF tracking through rotating-Earth horizon blackouts.",
+    url: "https://github.com/mattpjohnston/space-physics-lab/blob/main/exhibits/01-orbital-mechanics-lab.md",
   },
   {
     targetProject: "space-physics-lab",
-    topicSlug: "lab-02-alien-sky-sbi",
-    label: "JWST Simulation-Based Inference & SBC Rank Calibration",
+    topicSlug: "curriculum-roadmap",
+    label: "Principia Observatory Curriculum & Space ML Roadmap",
     whyVisit:
-      "Compare F1's Online ACI + OOF Platt calibration against Normalizing Flow Bayesian posteriors on real JWST spectra.",
-    url: "https://github.com/mattpjohnston/space-physics-lab/blob/main/exhibits/02-alien-sky-lab.md",
-  },
-  {
-    targetProject: "space-physics-lab",
-    topicSlug: "lab-03-moon-mars-geology",
-    label: "Lunar & Martian Geospatial Vision (NASA PDS / ESA PSA)",
-    whyVisit:
-      "F1 covers tabular/time-series ML; hop to Space Lab 3 for CNN/UNet terrain hazard segmentation and VLM hallucination checks.",
-    url: "https://github.com/mattpjohnston/space-physics-lab/blob/main/exhibits/03-living-moon-mars-geology.md",
+      "Follow planned Labs 2 to 8 covering JWST Bayesian spectra, lunar geospatial computer vision, and simulation-based inference.",
+    url: "https://github.com/users/mattpjohnston/projects/1",
   },
 ];
 
@@ -149,130 +141,130 @@ export const PIT_WALL_SCENARIOS: readonly PitWallScenario[] = [
   {
     id: "sakhir-2025-l11",
     raceKey: "2025_sakhir",
-    title: "2025 Bahrain GP (Lap 11) — Undercut into Midfield Traffic",
+    title: "2025 Bahrain GP (Lap 11): Undercut into midfield traffic",
     frozenLap: 11,
     prompt:
-      "Piastri leads Russell by +3.9s on aging Softs while Norris sits P14 after clearing his +5s penalty on Lap 10. Box Piastri immediately or hold for the L14 window?",
+      "Piastri leads Russell by +3.9s on aging Softs while Norris sits P14 after clearing his +5s penalty on Lap 10. Box Piastri immediately or hold for the Lap 14 window?",
     options: [
       {
         id: "box-l11",
-        label: "Box now on L11 (early cover)",
-        summary: "Rejoins directly inside dense midfield DRS trains (+traffic delay).",
+        label: "Box now on Lap 11 (early cover)",
+        summary: "Rejoins inside dense midfield DRS trains where traffic delays pile up.",
       },
       {
         id: "box-l14",
-        label: "Extend to L14 (Medium switch)",
-        summary: "Absorbs 3 laps of mild deg to rejoin ahead of the thickest pack.",
+        label: "Extend to Lap 14 (Medium switch)",
+        summary: "Absorbs three extra laps of wear to rejoin clear of the thickest midfield pack.",
       },
       {
         id: "stay-long",
-        label: "Run long past L18",
-        summary: "Risks rival undercut on fresh Mediums while Softs lose thermal grip.",
+        label: "Run long past Lap 18",
+        summary: "Risks a rival undercut on fresh Mediums as Soft grip drops off.",
       },
     ],
     recommendedId: "box-l14",
     crnVerdict:
-      "Coupled Sim20 (600 CRN rollouts) ranked Lap 14 optimal at 22.52 E[pts], beating L11 traffic rejoin and late undercut exposure.",
+      "Coupled Sim20 counterfactuals (600 paired CRN rollouts) project Lap 14 optimal at 22.06 E[pts] in Python (21.92 E[pts] at Lap 15 in Rust+ML), beating early Lap 11 traffic.",
     actualOutcome:
-      "McLaren boxed Piastri on Lap 14 from Softs to Mediums, controlling the race through the Lap 32 Safety Car to win.",
+      "McLaren boxed Piastri on Lap 14 from Softs to Mediums and controlled the race through the Lap 32 Safety Car to win.",
     socraticQuestion:
-      "Why can pitting 3 laps *later* improve net finishing position even though your current Soft tyres are degrading every lap?",
+      "Why can pitting three laps later improve net finishing position even though your current Soft tyres are degrading every lap?",
   },
   {
     id: "silverstone-2025-l39",
     raceKey: "2025_silverstone",
-    title: "2025 British GP (Lap 39) — Drying Crossover Knife-Edge",
+    title: "2025 British GP (Lap 39): Drying crossover knife-edge",
     frozenLap: 39,
     prompt:
-      "Silverstone is drying after rain. Piastri leads on the road with an unserved +10s penalty, making Norris P1 virtually. When do you switch Norris from Intermediates to Medium slicks?",
+      "Silverstone is drying after rain. Piastri leads on the road with an unserved +10s penalty, making Norris virtual leader. When do you switch Norris from Intermediates to Medium slicks?",
     options: [
       {
         id: "slick-l39",
-        label: "Pit L39 early onto slicks",
-        summary: "Gambles on dry racing line before damp corners clear.",
+        label: "Pit Lap 40 early onto slicks",
+        summary: "Gambles on a dry racing line before damp sectors finish clearing.",
       },
       {
         id: "slick-l41-l44",
-        label: "Wait for L41-L44 crossover",
-        summary: "Protects virtual lead while track crosses the wet-to-dry parity point.",
+        label: "Wait for the Lap 44 slick switch",
+        summary: "Protects virtual lead while track pace crosses the wet-to-dry parity point.",
       },
       {
         id: "stay-inters",
-        label: "Stay on Intermediates to L48+",
-        summary: "Cedes ~1.5-2.5 s/lap once dry line warms up.",
+        label: "Stay on Intermediates to Lap 48+",
+        summary: "Gives away roughly 1.5 to 2.5 s/lap once the dry line warms up.",
       },
     ],
     recommendedId: "slick-l41-l44",
     crnVerdict:
-      "Wet-to-dry crossover anchoring produced an inverted-U regret curve peaking at 24.81 E[pts] across the late L41-L44 slick window.",
+      "With the completed early Safety Car cleared properly in timeline state, counterfactual rollouts peak at Lap 44 (24.96 E[pts]) on the wet-to-dry crossover window.",
     actualOutcome:
       "McLaren boxed Norris on Lap 44 while Piastri served his +10s penalty, emerging clean P1 to win the British GP.",
     socraticQuestion:
-      "Why did resetting tyre age blindly on a drying track mispredict the crossover lap compared with anchoring prior rainy seasons?",
+      "Why did mistaking an already-ended Safety Car or resetting tyre age blindly shift the optimal crossover lap by 3 laps?",
   },
   {
     id: "madring-2026-l11",
     raceKey: "2026_madring",
-    title: "2026 Madrid GP (Lap 11) — Zero-History Regulation Shift",
+    title: "2026 Madrid GP (Lap 11): Unseen circuit under 2026 rules",
     frozenLap: 11,
     prompt:
-      "Brand-new 2026 power/aero car on an unseen Madrid street circuit. Antonelli runs P2 on Mediums. How do you manage uncertainty when choosing between L14 and L18?",
+      "New 2026 car regulations on an unseen Madrid street circuit. Antonelli runs P2 on Mediums. How do you handle model uncertainty between Lap 14 and Lap 18?",
     options: [
       {
         id: "box-l14",
-        label: "Box L14 Medium -> Hard",
-        summary: "Locks in clean air track position with forgiving +3.7s traffic window.",
+        label: "Box Lap 14 from Medium to Hard",
+        summary: "Locks in clean air track position with a forgiving +3.7s traffic gap.",
       },
       {
         id: "pure-gbdt",
-        label: "Trust a black-box GBDT without priors",
+        label: "Trust a black-box tree without priors",
         summary: "Ignores Friday practice priors and teammate pooling on unseen tarmac.",
       },
       {
         id: "wait-l22",
-        label: "Delay past L22",
-        summary: "Exposes P2 to early Hard undercut as 2026 energy harvesting shifts pace.",
+        label: "Delay past Lap 22",
+        summary: "Exposes P2 to early Hard undercuts as 2026 energy deployment shifts stint pace.",
       },
     ],
     recommendedId: "box-l14",
     crnVerdict:
-      "Hybrid M1-v2 + residual GBDT + Online ACI held 0.635 s H+5 MAE and 86.4% empirical coverage on unseen Madring, validating the L14 Hard switch.",
+      "Hybrid M1-v2 plus residual GBDT and Online ACI adapted immediately from practice priors, backing the Lap 14 Hard switch under 2026 rules.",
     actualOutcome:
-      "Mercedes switched Antonelli from Medium to Hard on Lap 14, locking in track position toward victory.",
+      "Mercedes switched Antonelli from Medium to Hard on Lap 14, holding clean air track position toward victory.",
     socraticQuestion:
-      "Why does Hybrid (Bayesian physics prior + ML residual) extrapolate cleanly to a brand-new 2026 circuit where a standalone tree model fails?",
+      "Why does a hierarchical physics prior plus ML residual adapt cleanly to an unseen 2026 circuit where a standalone tree fails?",
   },
   {
     id: "mexico-2026-l24",
     raceKey: "2026_mexico_city",
-    title: "2026 Mexico City GP (Lap 24) — Thin-Air Undercut & Penalty Math",
+    title: "2026 Mexico City GP (Lap 24): Altitude undercut and penalty math",
     frozenLap: 24,
     prompt:
-      "At 2,285m altitude, Leclerc leads on road but carries a pending +5s penalty. Verstappen trails on Mediums right on the undercut threshold. What is the play?",
+      "At 2,285m elevation, Leclerc leads on track but holds an unserved +5s penalty. Verstappen trails on Mediums on the undercut edge. What is the play?",
     options: [
       {
         id: "soft-l27",
-        label: "Execute aggressive Soft undercut (L27)",
-        summary: "Exploits virtual P1 gap and fresh-tyre delta despite midfield traffic.",
+        label: "Execute Soft undercut (Lap 27)",
+        summary: "Uses virtual P1 gap and fresh-tyre delta despite midfield traffic risk.",
       },
       {
         id: "ignore-penalty",
-        label: "Race strictly on road gap (ignore +5s)",
-        summary: "Underestimates virtual position and lets Ferrari dictate pit timing.",
+        label: "Race on raw track gap only",
+        summary: "Ignores virtual order and lets Ferrari control the undercut window.",
       },
       {
         id: "one-stop-hold",
-        label: "Hold Mediums past L38",
-        summary: "Relies on a guaranteed Safety Car despite thin-air brake/tyre sensitivity.",
+        label: "Hold Mediums past Lap 38",
+        summary: "Depends on a late Safety Car despite thin-air brake and tyre wear.",
       },
     ],
     recommendedId: "soft-l27",
     crnVerdict:
-      "Virtual-position accounting (+5s penalty) plus high-altitude pace forecasts (0.192 s MAE, 100% 80% ACI coverage) backed the aggressive L27 undercut.",
+      "Virtual-position accounting (+5s penalty) plus high-altitude pace forecasts supported the Lap 27 Soft undercut.",
     actualOutcome:
-      "Red Bull switched Verstappen to Softs on L27 before two late Safety Cars compressed the field into a 0.77s sprint finish.",
+      "Red Bull switched Verstappen to Softs on Lap 27 before two late Safety Cars set up a 0.77s finish.",
     socraticQuestion:
-      "How does Pit-Corrected Virtual Position change your undercut calculus when a rival ahead holds an unserved +5s or +10s FIA penalty?",
+      "How does pit-corrected virtual position change undercut strategy when the car ahead carries an unserved +5s or +10s penalty?",
   },
 ];
 

@@ -1,5 +1,7 @@
 """Behavioral tests for Databricks Unity Catalog medallion & MLflow promotion gates."""
 
+from pathlib import Path
+
 import pytest
 
 from mlops.databricks.src.medallion_ingest import (
@@ -54,3 +56,102 @@ def test_promotion_gate_promotes_ml1_and_rejects_ml4_regressions() -> None:
             champion=HoldoutMetrics("SCB1", "LogLoss", 0.26, 0.20),
             challenger=HoldoutMetrics("ML-4", "Brier", 0.15, 0.12),
         )
+
+
+def test_promotion_gate_cli_reads_real_eval_json_files(tmp_path: Path) -> None:
+    """promotion_gate.main consumes real evaluation reports and rejects ML-1 regression."""
+    import json
+
+    from mlops.databricks.src.promotion_gate import main
+
+    (tmp_path / "eval_hybrid_all86.json").write_text(
+        json.dumps(
+            {
+                "hybrid": {
+                    "holdout_2025": {
+                        "H5": {
+                            "M1_HierarchicalPool": {"crps": 0.475},
+                            "Hybrid_ML_OnlineACI": {"crps": 0.443},
+                        }
+                    },
+                    "reg_shift_2026": {
+                        "H5": {
+                            "M1_HierarchicalPool": {"crps": 0.751},
+                            "Hybrid_ML_OnlineACI": {"crps": 0.724},
+                        }
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "eval_overtake_all86.json").write_text(
+        json.dumps(
+            {
+                "overtake": {
+                    "splits": {
+                        "holdout_2025": {
+                            "delay_models": {
+                                "DB0_LinearDelay": {"rmse": 1.302},
+                                "DM1_TrafficDelayGBDT": {"rmse": 1.272},
+                            }
+                        },
+                        "reg_shift_2026": {
+                            "delay_models": {
+                                "DB0_LinearDelay": {"rmse": 4.015},
+                                "DM1_TrafficDelayGBDT": {"rmse": 4.134},
+                            }
+                        },
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "eval_sc_all86.json").write_text(
+        json.dumps(
+            {
+                "sc": {
+                    "splits": {
+                        "holdout_2025": {
+                            "models": {
+                                "SCB1_SimpleLogistic": {"logloss": 0.2677},
+                                "SCM1_DynamicHazardGBDT": {"logloss": 0.3029},
+                            }
+                        },
+                        "reg_shift_2026": {
+                            "models": {
+                                "SCB1_SimpleLogistic": {"logloss": 0.2030},
+                                "SCM1_DynamicHazardGBDT": {"logloss": 0.2349},
+                            }
+                        },
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert main(["--outputs-dir", str(tmp_path)]) == 0
+
+    (tmp_path / "eval_hybrid_all86.json").write_text(
+        json.dumps(
+            {
+                "hybrid": {
+                    "holdout_2025": {
+                        "H5": {
+                            "M1_HierarchicalPool": {"crps": 0.440},
+                            "Hybrid_ML_OnlineACI": {"crps": 0.490},
+                        }
+                    },
+                    "reg_shift_2026": {
+                        "H5": {
+                            "M1_HierarchicalPool": {"crps": 0.751},
+                            "Hybrid_ML_OnlineACI": {"crps": 0.724},
+                        }
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert main(["--outputs-dir", str(tmp_path)]) == 1

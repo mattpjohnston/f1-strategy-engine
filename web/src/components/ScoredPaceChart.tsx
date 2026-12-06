@@ -138,14 +138,14 @@ export function ScoredPaceChart(props: ScoredPaceChartProps) {
               x2={geom().decisionX!}
               y1={geom().padT}
               y2={geom().H - geom().padB}
-              stroke="#e8002d"
+              stroke="#b91c1c"
               stroke-dasharray="4 4"
               stroke-width="1.4"
             />
             <text
               x={geom().decisionX! + 5}
               y={geom().padT + 12}
-              fill="#e8002d"
+              fill="#b91c1c"
               font-size="11"
               font-weight="600"
             >
@@ -153,24 +153,23 @@ export function ScoredPaceChart(props: ScoredPaceChartProps) {
             </text>
           </g>
         )}
-        <path d={geom().bandPath} fill="rgba(0, 210, 190, 0.16)" />
+        <path d={geom().bandPath} fill="rgba(15, 118, 110, 0.16)" />
         <path
           d={geom().m1Path}
           fill="none"
-          stroke="rgba(149, 159, 177, 0.72)"
+          stroke="rgba(100, 116, 139, 0.72)"
           stroke-width="1.5"
           stroke-dasharray="4 3"
         />
-        <path d={geom().hybPath} fill="none" stroke="#00d2be" stroke-width="2.2" />
+        <path d={geom().hybPath} fill="none" stroke="#0f766e" stroke-width="2.2" />
         <For each={geom().dots}>
           {(dot) => (
             <circle
               cx={dot.x}
               cy={dot.y}
               r="3.4"
-              fill={dot.inside ? "currentColor" : "#ff1e2d"}
-              stroke="#050608"
-              stroke-width="0.9"
+              fill={dot.inside ? "currentColor" : "#b91c1c"}
+              stroke="none"
             >
               <title>{`L${dot.lap}: actual ${dot.act.toFixed(2)}s`}</title>
             </circle>

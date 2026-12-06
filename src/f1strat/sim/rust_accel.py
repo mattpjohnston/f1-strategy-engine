@@ -9,10 +9,12 @@ from typing import Protocol, cast
 from pydantic import TypeAdapter
 
 from f1strat.models.pit_policy import DryCompound
+from f1strat.models.serialize import serialize_sim_models_json
 from f1strat.sim.grid import (
     JointStrategyOption,
     PitWindowRegretCurve,
     SimInitialGrid,
+    SimModelBundle,
     SimPerturbation,
     SimRolloutSummary,
     TargetPitAction,
@@ -29,6 +31,7 @@ class _RustSimModule(Protocol):
         n_rollouts: int = 1000,
         seed: int = 42,
         pert_json: str | None = None,
+        models_json: str | None = None,
     ) -> str: ...
 
     def sweep_pit_window_json(
@@ -42,6 +45,7 @@ class _RustSimModule(Protocol):
         n_rollouts: int = 1000,
         seed: int = 42,
         include_sensitivity: bool = True,
+        models_json: str | None = None,
     ) -> str: ...
 
     def sweep_joint_strategies_json(
@@ -56,6 +60,16 @@ class _RustSimModule(Protocol):
         n_rollouts: int = 300,
         seed: int = 42,
         top_k: int = 8,
+        models_json: str | None = None,
+    ) -> str: ...
+
+    def eval_models_probe_json(
+        self,
+        models_json: str,
+        x_pit_json: str,
+        x_cm_json: str,
+        x_ov_json: str,
+        x_sc_json: str,
     ) -> str: ...
 
 
@@ -87,10 +101,40 @@ def _pert_to_json(perturbation: SimPerturbation | None) -> str | None:
     )
 
 
+def _models_to_json(models: SimModelBundle | None) -> str | None:
+    if models is None or (
+        models.pit_policy is None and models.overtake is None and models.sc_hazard is None
+    ):
+        return None
+    return serialize_sim_models_json(models)
+
+
+def eval_models_probe_rust(
+    models: SimModelBundle,
+    x_pit: list[list[float]],
+    x_cm: list[list[float]],
+    x_ov: list[list[float]],
+    x_sc: list[list[float]],
+) -> dict[str, object]:
+    """Evaluate serialized causal ML models in Rust for parity verification."""
+    mod = _load_rust_module()
+    if mod is None:
+        raise RuntimeError("f1strat_sim_core native extension is not built/installed")
+    raw = mod.eval_models_probe_json(
+        serialize_sim_models_json(models),
+        json.dumps(x_pit),
+        json.dumps(x_cm),
+        json.dumps(x_ov),
+        json.dumps(x_sc),
+    )
+    return cast(dict[str, object], json.loads(raw))
+
+
 def simulate_action_rust(
     grid: SimInitialGrid,
     action: TargetPitAction,
     *,
+    models: SimModelBundle | None = None,
     n_rollouts: int = 1000,
     seed: int = 42,
     perturbation: SimPerturbation | None = None,
@@ -105,6 +149,7 @@ def simulate_action_rust(
         n_rollouts=n_rollouts,
         seed=seed,
         pert_json=_pert_to_json(perturbation),
+        models_json=_models_to_json(models),
     )
     return SimRolloutSummary.model_validate_json(raw)
 
@@ -116,6 +161,7 @@ def sweep_pit_window_rust(
     next_compound: DryCompound,
     *,
     actual_pit_lap: int | None = None,
+    models: SimModelBundle | None = None,
     n_rollouts: int = 1000,
     seed: int = 42,
     include_sensitivity: bool = True,
@@ -135,6 +181,7 @@ def sweep_pit_window_rust(
         n_rollouts=n_rollouts,
         seed=seed,
         include_sensitivity=include_sensitivity,
+        models_json=_models_to_json(models),
     )
     return PitWindowRegretCurve.model_validate_json(raw)
 
@@ -147,12 +194,13 @@ def sweep_joint_rust(
     stop2_laps: list[int] | None = None,
     stop2_compounds: list[DryCompound] | None = None,
     *,
+    models: SimModelBundle | None = None,
     n_rollouts: int = 300,
     seed: int = 42,
     top_k: int = 8,
     perturbation: SimPerturbation | None = None,
 ) -> list[JointStrategyOption]:
-    """Execute joint 1-stop vs 2-stop CRN strategy comparison in native Rust."""
+    """Execute FIA-compliant 1-stop vs 2-stop joint sweep in native Rust."""
     mod = _load_rust_module()
     if mod is None:
         raise RuntimeError("f1strat_sim_core native extension is not built/installed")
@@ -160,12 +208,15 @@ def sweep_joint_rust(
         grid.model_dump_json(),
         driver_number,
         json.dumps(stop1_laps),
-        json.dumps(stop1_compounds),
+        json.dumps(list(stop1_compounds)),
         stop2_laps_json=json.dumps(stop2_laps) if stop2_laps is not None else None,
-        stop2_compounds_json=json.dumps(stop2_compounds) if stop2_compounds is not None else None,
+        stop2_compounds_json=(
+            json.dumps(list(stop2_compounds)) if stop2_compounds is not None else None
+        ),
         pert_json=_pert_to_json(perturbation),
         n_rollouts=n_rollouts,
         seed=seed,
         top_k=top_k,
+        models_json=_models_to_json(models),
     )
     return _JOINT_LIST_ADAPTER.validate_json(raw)

@@ -21,7 +21,6 @@ resources:
       name: "F1 Causal Weekend Medallion & Challenger Gate"
       tasks:
         - task_name: medallion_ingest
-          python_wheel_task: null
           spark_python_task:
             python_file: ./src/medallion_ingest.py
             parameters:

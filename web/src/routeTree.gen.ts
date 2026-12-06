@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as PitWallRouteImport } from './routes/pit-wall'
+import { Route as LabsPitStrategyRouteImport } from './routes/labs/pit-strategy'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -22,31 +23,40 @@ const PitWallRoute = PitWallRouteImport.update({
   path: '/pit-wall',
   getParentRoute: () => rootRouteImport,
 } as any)
+const LabsPitStrategyRoute = LabsPitStrategyRouteImport.update({
+  id: '/labs/pit-strategy',
+  path: '/labs/pit-strategy',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/pit-wall': typeof PitWallRoute
+  '/labs/pit-strategy': typeof LabsPitStrategyRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/pit-wall': typeof PitWallRoute
+  '/labs/pit-strategy': typeof LabsPitStrategyRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/pit-wall': typeof PitWallRoute
+  '/labs/pit-strategy': typeof LabsPitStrategyRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/pit-wall'
+  fullPaths: '/' | '/pit-wall' | '/labs/pit-strategy'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/pit-wall'
-  id: '__root__' | '/' | '/pit-wall'
+  to: '/' | '/pit-wall' | '/labs/pit-strategy'
+  id: '__root__' | '/' | '/pit-wall' | '/labs/pit-strategy'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   PitWallRoute: typeof PitWallRoute
+  LabsPitStrategyRoute: typeof LabsPitStrategyRoute
 }
 
 declare module '@tanstack/solid-router' {
@@ -65,12 +75,20 @@ declare module '@tanstack/solid-router' {
       preLoaderRoute: typeof PitWallRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/labs/pit-strategy': {
+      id: '/labs/pit-strategy'
+      path: '/labs/pit-strategy'
+      fullPath: '/labs/pit-strategy'
+      preLoaderRoute: typeof LabsPitStrategyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   PitWallRoute: PitWallRoute,
+  LabsPitStrategyRoute: LabsPitStrategyRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

@@ -20,6 +20,8 @@ export interface WasmSweepRequest {
   actualPitLap: number | null;
   stop2Laps: number[] | null;
   stop2Compounds: DryCompound[] | null;
+  includeJoint?: boolean;
+  includeSensitivity?: boolean;
   perturbation: SimPerturbation;
   nRollouts: number;
   seed: number;
@@ -40,12 +42,23 @@ export interface WasmSweepError {
 }
 
 let initPromise: Promise<void> | null = null;
+let cachedModelsJson: string | undefined;
 let cachedGridKey = "";
 let cachedGridJson = "";
 
 async function ensureReady(): Promise<void> {
   if (!initPromise) {
-    initPromise = init({ module_or_path: wasmUrl }).then(() => undefined);
+    initPromise = (async () => {
+      await init({ module_or_path: wasmUrl });
+      try {
+        const res = await fetch("/bundles/sim_models.json");
+        if (res.ok) {
+          cachedModelsJson = await res.text();
+        }
+      } catch {
+        // Fallback parametric hazards remain available if optional model bundle is absent.
+      }
+    })();
   }
   await initPromise;
 }
@@ -71,21 +84,27 @@ self.onmessage = async (ev: MessageEvent<WasmSweepRequest>) => {
       pertJson,
       req.nRollouts,
       req.seed,
-      true,
+      req.includeSensitivity ?? false,
+      cachedModelsJson,
     );
     let joint: JointStrategyOption[] = [];
-    if (req.grid.rainfall === 0 && req.grid.total_laps - req.grid.decision_lap >= 20) {
+    if (
+      (req.includeJoint ?? true) &&
+      req.grid.rainfall === 0 &&
+      req.grid.total_laps - req.grid.decision_lap >= 20
+    ) {
       const jointJson = sweep_joint_strategies_json(
         gridJson,
         req.driverNumber,
-        JSON.stringify(req.candidatePitLaps.slice(0, 3)),
+        JSON.stringify(req.candidatePitLaps.slice(0, 2)),
         JSON.stringify(["MEDIUM", "HARD"]),
         req.stop2Laps ? JSON.stringify(req.stop2Laps) : undefined,
         req.stop2Compounds ? JSON.stringify(req.stop2Compounds) : undefined,
         pertJson,
-        Math.min(req.nRollouts, 300),
+        Math.min(req.nRollouts, 200),
         req.seed,
         6,
+        cachedModelsJson,
       );
       joint = JSON.parse(jointJson) as JointStrategyOption[];
     }

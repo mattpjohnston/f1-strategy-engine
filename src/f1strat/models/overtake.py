@@ -138,11 +138,15 @@ def _clean_air_pred_for_lap(
     t0 = race_start_temp if race_start_temp is not None else prev_lap.track_temp
     temp_term = priors.track_temp_coef * (prev_lap.track_temp - t0)
 
-    post = m1.posterior(driver_number)
-    if post is not None:
-        mean_vec, _ = post
-        x = np.array([1.0, est_tyre_age], dtype=float)
-        return float(x @ mean_vec - priors.fuel_burn_s_per_lap * target_lap.lap_number + temp_term)
+    anchor = m1.stint_anchor(driver_number)
+    if anchor is not None:
+        lvl, slope_b, _ = anchor
+        return float(
+            lvl
+            + slope_b * est_tyre_age
+            - priors.fuel_burn_s_per_lap * target_lap.lap_number
+            + temp_term
+        )
 
     if last_clean_stint_post is None:
         return None
@@ -520,10 +524,8 @@ class OvertakeModelBundle:
         blocked_obs = [obs for obs in train_observations if obs.overtook == 0]
         if len(blocked_obs) < 2:
             raise ValueError("train_observations must contain at least 2 blocked-lap rows")
-        faster_att_obs = [obs for obs in blocked_obs if obs.features.clean_pace_delta_s >= -0.15]
-        delay_train_obs = faster_att_obs if len(faster_att_obs) >= 50 else blocked_obs
-        x_blocked_full = observations_to_matrix(delay_train_obs)
-        y_blocked_raw = np.array([obs.attacker_delay_s for obs in delay_train_obs], dtype=float)
+        x_blocked_full = observations_to_matrix(blocked_obs)
+        y_blocked_raw = np.array([obs.attacker_delay_s for obs in blocked_obs], dtype=float)
         y_blocked_clipped = np.clip(y_blocked_raw, DELAY_TRAIN_CLIP_LO, DELAY_TRAIN_CLIP_HI)
 
         x_pass_base = x_full[:, _PASS_BASELINE_IDX]

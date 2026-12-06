@@ -1,5 +1,5 @@
 :root {
-  color-scheme: dark light;
+  color-scheme: light dark;
   --font-display: "Barlow Condensed", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -8,7 +8,7 @@
 
 html {
   scroll-behavior: smooth;
-  scroll-padding-top: 84px;
+  scroll-padding-top: 76px;
 }
 
 *,
@@ -19,45 +19,28 @@ html {
 
 body {
   margin: 0;
-  background: #050608;
-  color: #f4f5f7;
+  background: #f4f2ec;
+  color: #11161f;
   -webkit-font-smoothing: antialiased;
 }
 
+html[data-theme="dark"] body {
+  background: #0c1016;
+  color: #f1f4f8;
+}
+
 :focus-visible {
-  outline: 2px solid #00d2be;
+  outline: 2px solid #1d4ed8;
   outline-offset: 2px;
 }
 
-.display-type {
-  font-family: var(--font-display);
-  letter-spacing: -0.015em;
+html[data-theme="dark"] :focus-visible {
+  outline-color: #60a5fa;
 }
 
 .mono {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-}
-
-#scroll-progress {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 3px;
-  z-index: 60;
-  background: linear-gradient(90deg, #ff1e2d 0%, #ff8000 55%, #00d2be 100%);
-  transform-origin: 0 50%;
-  transform: scaleX(0);
-  pointer-events: none;
-}
-
-.flagship-header {
-  position: sticky;
-  top: 0;
-  z-index: 40;
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
 }
 
 input[type="range"],
@@ -67,9 +50,14 @@ input[type="range"],
   width: 100%;
   height: 6px;
   border-radius: 999px;
-  background: rgba(149, 159, 177, 0.28);
-  accent-color: #00d2be;
+  background: rgba(100, 116, 139, 0.28);
+  accent-color: #1d4ed8;
   cursor: pointer;
+}
+
+html[data-theme="dark"] input[type="range"],
+html[data-theme="dark"] #lap-slider {
+  accent-color: #60a5fa;
 }
 
 input[type="range"]::-webkit-slider-thumb,
@@ -79,31 +67,24 @@ input[type="range"]::-webkit-slider-thumb,
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: #00d2be;
-  border: 2px solid #0b0e14;
+  background: #1d4ed8;
+  border: 2px solid #ffffff;
   cursor: pointer;
+}
+
+html[data-theme="dark"] input[type="range"]::-webkit-slider-thumb,
+html[data-theme="dark"] #lap-slider::-webkit-slider-thumb {
+  background: #60a5fa;
+  border-color: #0c1016;
 }
 
 #lap-slider::-webkit-slider-thumb {
   border-radius: 3px;
-  background: #ff1e2d;
-  border: 2px solid #f4f5f7;
+  background: #c25900;
 }
 
-input[type="range"]::-moz-range-thumb,
-#lap-slider::-moz-range-thumb {
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: #00d2be;
-  border: 2px solid #0b0e14;
-  cursor: pointer;
-}
-
-#lap-slider::-moz-range-thumb {
-  border-radius: 3px;
-  background: #ff1e2d;
-  border: 2px solid #f4f5f7;
+html[data-theme="dark"] #lap-slider::-webkit-slider-thumb {
+  background: #fb923c;
 }
 
 [popover] {
@@ -111,60 +92,6 @@ input[type="range"]::-moz-range-thumb,
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  @supports (animation-timeline: scroll()) {
-    @keyframes f1-scroll-progress {
-      from {
-        transform: scaleX(0);
-      }
-      to {
-        transform: scaleX(1);
-      }
-    }
-
-    #scroll-progress {
-      animation: f1-scroll-progress auto linear both;
-      animation-timeline: scroll(block root);
-    }
-  }
-
-  @supports ((animation-timeline: scroll()) and (animation-range: 0% 100%)) {
-    @keyframes f1-shrink-header {
-      from {
-        padding-top: 14px;
-        padding-bottom: 14px;
-        box-shadow: 0 0 0 rgba(0, 0, 0, 0);
-      }
-      to {
-        padding-top: 9px;
-        padding-bottom: 9px;
-        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);
-      }
-    }
-
-    .flagship-header {
-      animation: f1-shrink-header auto linear both;
-      animation-timeline: scroll(block root);
-      animation-range: 0px 140px;
-    }
-  }
-
-  @supports ((animation-timeline: view()) and (animation-range: entry)) {
-    @keyframes f1-circuit-drift {
-      from {
-        transform: translate3d(0, 22px, 0) scale(1.03);
-      }
-      to {
-        transform: translate3d(0, -18px, 0) scale(1);
-      }
-    }
-
-    .parallax-circuit-backdrop {
-      animation: f1-circuit-drift auto linear both;
-      animation-timeline: view();
-      animation-range: entry 0% exit 100%;
-    }
-  }
-
   @supports (transition-behavior: allow-discrete) {
     [popover] {
       opacity: 0;
@@ -188,19 +115,10 @@ input[type="range"]::-moz-range-thumb,
       }
     }
   }
-
-  details.learn-chapter::details-content {
-    transition: opacity 160ms ease;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
-  }
-
-  .parallax-circuit-backdrop {
-    transform: none !important;
-    animation: none !important;
   }
 }

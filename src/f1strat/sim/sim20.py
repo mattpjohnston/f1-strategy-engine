@@ -61,6 +61,7 @@ _VSC_PACE_ADD_S = 24.0
 _SC_PIT_DISCOUNT = 0.58
 _MIN_BLOCKED_GAP_S = 0.35
 _DRIVE_THROUGH_UNSERVED_PENALTY_S = 20.0
+_FIA_TWO_COMPOUND_PENALTY_S = 30.0
 
 
 @dataclass(frozen=True)
@@ -99,7 +100,7 @@ def _predict_batched_overtake(
     if n == 0:
         return np.empty(0, dtype=float), np.empty(0, dtype=float)
     p_pass = bundle.predict_pass_proba_ml(x_mat)
-    delay = np.clip(bundle.predict_delay_ml(x_mat), 0.0, 2.5)
+    delay = np.clip(bundle.predict_delay_baseline(x_mat), 0.0, 2.5)
     return p_pass, np.asarray(delay, dtype=float)
 
 
@@ -115,6 +116,7 @@ def _sample_crn_workspace(
 
     alpha_draws = np.empty((n_rollouts, n_cars), dtype=float)
     beta_init_draws = np.empty((n_rollouts, n_cars), dtype=float)
+    car_resids = np.empty((n_rollouts, n_cars), dtype=float)
     fresh_means = np.empty(n_cars, dtype=float)
     fresh_sds = np.empty(n_cars, dtype=float)
     is_dry_init = np.empty(n_cars, dtype=bool)
@@ -139,8 +141,16 @@ def _sample_crn_workspace(
         fresh_means[c_idx] = (car.alpha_mean + car.beta_mean * age0) - pooled_init * age0
         pace_now_var = var_a + (age0**2) * var_b + 2.0 * age0 * cov_ab
         fresh_sds[c_idx] = min(math.sqrt(max(pace_now_var, 1e-4)), 0.12)
+        car_resids[:, c_idx] = (alpha_draws[:, c_idx] - car.alpha_mean) + (
+            beta_init_draws[:, c_idx] - car.beta_mean
+        ) * age0
 
-    fresh_sample = rng.normal(fresh_means[None, :], fresh_sds[None, :], size=(n_rollouts, n_cars))
+    corr = 0.7
+    ortho_scale = math.sqrt(1.0 - corr * corr)
+    fresh_noise = rng.normal(0.0, 1.0, size=(n_rollouts, n_cars))
+    fresh_sample = (
+        fresh_means[None, :] + corr * car_resids + ortho_scale * fresh_sds[None, :] * fresh_noise
+    )
     alpha_fresh_draws = np.where(is_dry_init[None, :], fresh_sample, alpha_draws)
 
     beta_new_draws = np.empty((n_rollouts, n_cars, 3), dtype=float)
@@ -342,7 +352,17 @@ def _run_coupled_rollouts_raw(
     alpha_curr = crn.alpha_draws.copy()
     beta_curr = crn.beta_init_draws.copy()
     just_pitted_prev = np.zeros((n_rollouts, n_cars), dtype=bool)
-    prev_gap_ahead = np.full((n_rollouts, n_cars), 15.0, dtype=float)
+
+    init_ord0 = np.argsort(cum_time[0])
+    init_sorted0 = cum_time[0][init_ord0]
+    init_inv0 = np.empty(n_cars, dtype=int)
+    init_inv0[init_ord0] = np.arange(n_cars)
+    init_gap_s0 = np.full(n_cars, 30.0, dtype=float)
+    init_gap_s0[1:] = np.clip(init_sorted0[1:] - init_sorted0[:-1], 0.0, 30.0)
+    prev_gap_ahead = np.broadcast_to(init_gap_s0[init_inv0], (n_rollouts, n_cars)).copy()
+    prev_order = np.broadcast_to(init_ord0, (n_rollouts, n_cars)).copy()
+    prev_sorted_t = np.broadcast_to(init_sorted0, (n_rollouts, n_cars)).copy()
+    pace_drop_roll = np.broadcast_to(pace_drop_init, (n_rollouts, n_cars)).copy()
 
     neut_rem = np.full(n_rollouts, 2 if grid.is_neutralized_now else 0, dtype=int)
     neut_kind = np.full(n_rollouts, 2 if grid.is_neutralized_now else 0, dtype=int)
@@ -372,8 +392,10 @@ def _run_coupled_rollouts_raw(
             perturbation=perturbation,
             allow_subsequent_stops=allow_subsequent_stops,
             second_forced_stop=second_forced_stop,
+            team_id=team_id,
+            start_comp_code=start_comp_code,
             st_speed=st_speed,
-            pace_drop_init=pace_drop_init,
+            pace_drop_roll=pace_drop_roll,
             comp_off_arr=comp_off_arr,
             comp_off_shifted=comp_off_shifted,
             cum_time=cum_time,
@@ -397,6 +419,8 @@ def _run_coupled_rollouts_raw(
             beta_curr=beta_curr,
             just_pitted_prev=just_pitted_prev,
             prev_gap_ahead=prev_gap_ahead,
+            prev_order=prev_order,
+            prev_sorted_t=prev_sorted_t,
             neut_rem=neut_rem,
             neut_kind=neut_kind,
             target_traffic_delay=target_traffic_delay,
@@ -425,8 +449,10 @@ def _run_coupled_rollouts_loop(
     perturbation: SimPerturbation,
     allow_subsequent_stops: bool,
     second_forced_stop: tuple[int, DryCompound] | None,
+    team_id: np.ndarray,
+    start_comp_code: np.ndarray,
     st_speed: np.ndarray,
-    pace_drop_init: np.ndarray,
+    pace_drop_roll: np.ndarray,
     comp_off_arr: np.ndarray,
     comp_off_shifted: np.ndarray,
     cum_time: np.ndarray,
@@ -450,6 +476,8 @@ def _run_coupled_rollouts_loop(
     beta_curr: np.ndarray,
     just_pitted_prev: np.ndarray,
     prev_gap_ahead: np.ndarray,
+    prev_order: np.ndarray,
+    prev_sorted_t: np.ndarray,
     neut_rem: np.ndarray,
     neut_kind: np.ndarray,
     target_traffic_delay: np.ndarray,
@@ -461,6 +489,13 @@ def _run_coupled_rollouts_loop(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     s2_lap = second_forced_stop[0] if second_forced_stop is not None else -1
     s2_code = compound_code(second_forced_stop[1]) if second_forced_stop is not None else -1
+    prior_w = 4.0
+    hard_pit_cnt = np.full(n_rollouts, prior_w * grid.field_hard_pit_share, dtype=float)
+    med_pit_cnt = np.full(n_rollouts, prior_w * grid.field_medium_pit_share, dtype=float)
+    tot_dry_pit_cnt = np.full(n_rollouts, prior_w, dtype=float)
+    teammate_pairs: dict[int, list[int]] = {}
+    for c_i in range(n_cars):
+        teammate_pairs.setdefault(int(team_id[c_i]), []).append(c_i)
     for step in range(n_laps):
         ln = grid.decision_lap + 1 + step
         lap_frac = float(np.clip(ln / float(max(grid.total_laps, 1)), 0.0, 1.0))
@@ -505,7 +540,7 @@ def _run_coupled_rollouts_loop(
         if s2_lap == ln:
             pits_this_lap[:, target_idx] = True
 
-        serve_dt_now = unserved_dt & (step == 1) & (~pits_this_lap)
+        serve_dt_now = unserved_dt & (step >= 1) & (~pits_this_lap)
 
         used_two_dry = (used_soft.astype(int) + used_med.astype(int) + used_hard.astype(int)) >= 2
         if laps_rem >= 2.0:
@@ -536,19 +571,56 @@ def _run_coupled_rollouts_loop(
 
                     pos_s = inv_order[r_idx, c_idx]
                     ahead_pos = np.maximum(pos_s - 1, 0)
-                    behind_pos = np.minimum(pos_s + 1, n_cars - 1)
                     ahead_car = order[r_idx, ahead_pos]
-                    behind_car = order[r_idx, behind_pos]
                     rival_ahead_pitted = (
-                        (pos_s > 0) & ((ln - last_pit[r_idx, ahead_car]) <= 2)
-                    ).astype(float)
-                    rival_behind_pitted = (
-                        (pos_s < n_cars - 1)
-                        & (gap_b_el <= 4.5)
-                        & ((ln - last_pit[r_idx, behind_car]) <= 2)
+                        (pos_s > 0) & ((ln - last_pit[r_idx, ahead_car]) <= 1)
                     ).astype(float)
 
-                    field_pit_frac_r = np.mean(has_pitted_ever, axis=1)[r_idx]
+                    rival_behind_pitted = np.zeros(n_el, dtype=float)
+                    teammate_pitted = np.zeros(n_el, dtype=float)
+                    field_same_comp_frac = np.zeros(n_el, dtype=float)
+                    rejoin_cars = np.zeros(n_el, dtype=float)
+
+                    for k_el in range(n_el):
+                        rr_k = int(r_idx[k_el])
+                        cc_k = int(c_idx[k_el])
+                        ord_row = prev_order[rr_k]
+                        st_row = prev_sorted_t[rr_k]
+                        for p_i in range(n_cars):
+                            if ord_row[p_i] == cc_k:
+                                my_t_prev = st_row[p_i]
+                                for q_i in range(p_i + 1, n_cars):
+                                    if st_row[q_i] - my_t_prev > 4.5:
+                                        break
+                                    if ln - int(last_pit[rr_k, int(ord_row[q_i])]) <= 1:
+                                        rival_behind_pitted[k_el] = 1.0
+                                        break
+                                break
+
+                        for mate in teammate_pairs[int(team_id[cc_k])]:
+                            if mate != cc_k and (ln - int(last_pit[rr_k, mate])) <= 1:
+                                teammate_pitted[k_el] = 1.0
+                                break
+
+                        sc_k = int(start_comp_code[cc_k])
+                        same_tot = 0
+                        same_pit = 0
+                        my_t_now = cum_time[rr_k, cc_k]
+                        rj = 0
+                        for o_c in range(n_cars):
+                            if o_c == cc_k:
+                                continue
+                            if int(start_comp_code[o_c]) == sc_k:
+                                same_tot += 1
+                                if has_pitted_ever[rr_k, o_c]:
+                                    same_pit += 1
+                            g_rj = cum_time[rr_k, o_c] - my_t_now
+                            if (grid.pit_lane_loss_s - 3.0) <= g_rj <= (grid.pit_lane_loss_s + 2.5):
+                                rj += 1
+                        field_same_comp_frac[k_el] = (
+                            float(same_pit) / float(same_tot) if same_tot > 0 else 0.0
+                        )
+                        rejoin_cars[k_el] = float(min(rj, 5))
 
                     x_pit = np.empty((n_el, 25), dtype=float)
                     x_pit[:, 0] = tyre_age[r_idx, c_idx]
@@ -562,7 +634,7 @@ def _run_coupled_rollouts_loop(
                     x_pit[:, 8] = (c_code_el >= 3).astype(float)
                     x_pit[:, 9] = used_two_dry[r_idx, c_idx].astype(float)
                     x_pit[:, 10] = beta_curr[r_idx, c_idx]
-                    x_pit[:, 11] = pace_drop_init[c_idx]
+                    x_pit[:, 11] = pace_drop_roll[r_idx, c_idx]
                     x_pit[:, 12] = is_neut_lap[r_idx].astype(float)
                     x_pit[:, 13] = float(grid.rainfall)
                     x_pit[:, 14] = grid.track_temp
@@ -573,9 +645,9 @@ def _run_coupled_rollouts_loop(
                     x_pit[:, 19] = gap_b_el
                     x_pit[:, 20] = rival_ahead_pitted
                     x_pit[:, 21] = rival_behind_pitted
-                    x_pit[:, 22] = 0.0
-                    x_pit[:, 23] = field_pit_frac_r
-                    x_pit[:, 24] = 0.0
+                    x_pit[:, 22] = teammate_pitted
+                    x_pit[:, 23] = field_same_comp_frac
+                    x_pit[:, 24] = rejoin_cars
 
                     p_pit_el = np.clip(
                         _predict_batched_pit_proba(models.pit_policy, x_pit)
@@ -736,8 +808,11 @@ def _run_coupled_rollouts_loop(
             inv_sc[np.arange(len(sc_rows))[:, None], sc_ord] = np.arange(n_cars)[None, :]
             cand_finish[sc_rows] = np.take_along_axis(sc_fin, inv_sc, axis=1)
 
+        prev_order = order
+        prev_sorted_t = sorted_t
         cum_time = cand_finish
         prev_gap_ahead = gap_ahead
+        pace_drop_roll = 0.5 * pace_drop_roll + 0.5 * np.clip(3.0 * beta_curr, -0.5, 2.0)
         stuck_cnt = np.where(
             (gap_ahead < 1.5) & (~pits_this_lap) & (~just_pitted_prev),
             np.minimum(stuck_cnt + 1.0, 15.0),
@@ -774,8 +849,8 @@ def _run_coupled_rollouts_loop(
                     x_cm[:, 9] = used_hard[rr, rc].astype(float)
                     x_cm[:, 10] = beta_curr[rr, rc]
                     x_cm[:, 11] = grid.track_temp
-                    x_cm[:, 12] = grid.field_hard_pit_share
-                    x_cm[:, 13] = grid.field_medium_pit_share
+                    x_cm[:, 12] = hard_pit_cnt[rr] / np.maximum(tot_dry_pit_cnt[rr], 1.0)
+                    x_cm[:, 13] = med_pit_cnt[rr] / np.maximum(tot_dry_pit_cnt[rr], 1.0)
                     probs_c = models.pit_policy.predict_compound_proba_ml(x_cm)
                 else:
                     probs_c = np.broadcast_to(
@@ -798,6 +873,9 @@ def _run_coupled_rollouts_loop(
                 new_c[riv_mask] = chosen
 
             comp_code[pr, pc] = new_c
+            np.add.at(tot_dry_pit_cnt, pr, (new_c <= 2).astype(float))
+            np.add.at(hard_pit_cnt, pr, (new_c == 2).astype(float))
+            np.add.at(med_pit_cnt, pr, (new_c == 1).astype(float))
             tyre_age[pr, pc] = 0.0
             stint_lap[pr, pc] = 1.0
             stint_num[pr, pc] += 1.0
@@ -836,8 +914,15 @@ def _run_coupled_rollouts_loop(
         neut_rem = np.maximum(neut_rem - 1, 0)
         neut_kind = np.where(neut_rem == 0, 0, neut_kind)
 
+    used_two_end = (used_soft.astype(int) + used_med.astype(int) + used_hard.astype(int)) >= 2
+    fia_comp_pen = np.where(
+        (grid.rainfall == 0) & (~used_two_end) & (~used_wet), _FIA_TWO_COMPOUND_PENALTY_S, 0.0
+    )
     final_time = (
-        cum_time + unserved_pen + np.where(unserved_dt, _DRIVE_THROUGH_UNSERVED_PENALTY_S, 0.0)
+        cum_time
+        + unserved_pen
+        + fia_comp_pen
+        + np.where(unserved_dt, _DRIVE_THROUGH_UNSERVED_PENALTY_S, 0.0)
     )
     final_order = np.argsort(final_time, axis=1)
     final_ranks = np.empty_like(final_order)

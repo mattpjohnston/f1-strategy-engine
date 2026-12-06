@@ -25,6 +25,7 @@ from f1strat.models.pace_hybrid import (
     CausalFeatureStream,
     HybridPaceBundle,
     OnlineACI,
+    compute_hybrid_scale,
 )
 from f1strat.models.pit_policy import (
     DryCompound,
@@ -279,8 +280,7 @@ def _build_scored_h5_series(
             else 0.0
         )
         hyb_mean = m1_mean + resid
-        oof_sd = pace_bundle.oof_residual_std.get(5, m1_std) if pace_bundle is not None else m1_std
-        hyb_scale = float(0.35 * m1_std + 0.65 * oof_sd)
+        hyb_scale = compute_hybrid_scale(m1_std, pace_bundle, 5)
         lo_hw80, hi_hw80 = aci80.register_bounds(
             lp.driver_number,
             lp.lap_number + 5,

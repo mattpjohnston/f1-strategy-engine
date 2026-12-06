@@ -50,6 +50,8 @@ const styles = stylex.create({
   latencyBadge: {
     padding: "4px 10px",
     borderRadius: "999px",
+    fontFamily: "var(--font-mono)",
+    fontVariantNumeric: "tabular-nums",
     fontSize: "12px",
     fontWeight: 600,
     backgroundColor: tokens.bgElevated,
@@ -144,6 +146,8 @@ const styles = stylex.create({
     borderColor: tokens.borderStrong,
     backgroundColor: tokens.bgElevated,
     color: tokens.textPrimary,
+    fontFamily: "var(--font-mono)",
+    fontVariantNumeric: "tabular-nums",
     fontSize: "11px",
     cursor: "pointer",
   },
@@ -155,7 +159,7 @@ export function LiveWasmSandbox(props: LiveWasmSandboxProps) {
   const [scMult, setScMult] = createSignal(1.0);
   const [paceShift, setPaceShift] = createSignal(0.0);
   const [rivalMult, setRivalMult] = createSignal(1.0);
-  const [rollouts, setRollouts] = createSignal(400);
+  const [rollouts, setRollouts] = createSignal(200);
 
   const [running, setRunning] = createSignal(false);
   const [errorMsg, setErrorMsg] = createSignal<string | null>(null);
@@ -234,10 +238,7 @@ export function LiveWasmSandbox(props: LiveWasmSandboxProps) {
       candidatePitLaps: cands,
       nextCompound: compound(),
       actualPitLap: driverNum() === props.defaultDriverNumber ? props.actualPitLap : null,
-      stop2Laps:
-        mid > cands[0] + 8 && mid < grid.total_laps - 2
-          ? [mid, Math.min(mid + 4, grid.total_laps - 2)]
-          : null,
+      stop2Laps: mid > cands[0] + 8 && mid < grid.total_laps - 2 ? [mid] : null,
       stop2Compounds: ["MEDIUM", "HARD"],
       perturbation: {
         compound_offset_shift_s: paceShift(),
@@ -275,10 +276,10 @@ export function LiveWasmSandbox(props: LiveWasmSandboxProps) {
                 race&apos;s causal Lap {grid().decision_lap} grid.
               </p>
             </div>
-            <span id="wasm-latency" class="mono" {...stylex.attrs(styles.latencyBadge)}>
+            <span id="wasm-latency" {...stylex.attrs(styles.latencyBadge)}>
               {elapsedMs() !== null
-                ? `Rust/WASM • ${elapsedMs()!.toFixed(1)} ms • ${rollouts()} rollouts`
-                : "Rust/WASM • Ready"}
+                ? `Rust/WASM | ${elapsedMs()!.toFixed(1)} ms | ${rollouts()} rollouts`
+                : "Rust/WASM | Ready"}
             </span>
           </div>
 
@@ -388,7 +389,7 @@ export function LiveWasmSandbox(props: LiveWasmSandboxProps) {
               <div id="wasm-results" {...stylex.attrs(styles.resultsGrid)}>
                 <div {...stylex.attrs(styles.miniCard)}>
                   <strong style={{ "font-size": "13px" }}>
-                    Live CRN Pit-Window Curve ({curve().driver_code} • Best L
+                    Live CRN Pit-Window Curve ({curve().driver_code} | Best L
                     {curve().best_pit_lap ?? "-"}, {curve().best_expected_points.toFixed(2)} E[pts])
                   </strong>
                   <For each={curve().options}>
@@ -402,7 +403,6 @@ export function LiveWasmSandbox(props: LiveWasmSandboxProps) {
                           <button
                             type="button"
                             {...stylex.attrs(styles.miniBtn)}
-                            class="mono"
                             onClick={() => {
                               if (opt.candidate_pit_lap !== null) {
                                 props.onSelectPitLap?.(
@@ -438,8 +438,8 @@ export function LiveWasmSandbox(props: LiveWasmSandboxProps) {
                           <span style={{ flex: 1 }}>{j.plan_label}</span>
                           <span class="mono">
                             L{j.stop1_lap}
-                            {j.stop2_lap ? `+L${j.stop2_lap}` : ""} • E[P
-                            {j.expected_finish_pos.toFixed(2)}] • {j.expected_points.toFixed(2)} pts
+                            {j.stop2_lap ? `+L${j.stop2_lap}` : ""} | E[P
+                            {j.expected_finish_pos.toFixed(2)}] | {j.expected_points.toFixed(2)} pts
                           </span>
                         </div>
                       )}

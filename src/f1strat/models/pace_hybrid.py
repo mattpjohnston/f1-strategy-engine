@@ -415,6 +415,16 @@ class ACISummary:
     censored_pre_pit_rate: float = 0.0
 
 
+def compute_hybrid_scale(
+    m1_std: float,
+    bundle: HybridPaceBundle | None,
+    horizon: int,
+) -> float:
+    """Blend online parametric Kalman sigma with out-of-fold hybrid residual sigma."""
+    oof_sd = bundle.oof_residual_std.get(horizon, m1_std) if bundle is not None else m1_std
+    return float(0.35 * m1_std + 0.65 * oof_sd)
+
+
 def evaluate_hybrid_pace(
     races: list[RaceData],
     priors: PriorParams,
@@ -493,8 +503,7 @@ def evaluate_hybrid_pace(
                     continue
                 m1_mean, m1_std = item
                 hyb_mean = m1_mean + resid_map[(lp_idx, h)]
-                oof_sd = bundle.oof_residual_std.get(h, m1_std)
-                hyb_scale = float(0.35 * m1_std + 0.65 * oof_sd)
+                hyb_scale = compute_hybrid_scale(m1_std, bundle, h)
 
                 lo_hw80, hi_hw80 = aci80[h].register_bounds(
                     lp.driver_number,
@@ -564,8 +573,8 @@ def evaluate_hybrid_pace(
                         is_dry_compound=is_dry,
                     )
                 )
-                # Keep OOF residual scale blended with adaptive ACI factor (avoid NLL blowup)
-                aci_scale = float(0.5 * hyb_scale + 0.5 * (hw80 / 1.28155))
+                # Evaluate CRPS/NLL on the exact calibrated predictive scale used by ACI
+                aci_scale = max(1e-3, float(hw80 / 1.2815515655446004))
                 hyb_aci_pts.append(
                     ScoredPoint(
                         race_label=race_label,

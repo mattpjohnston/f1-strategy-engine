@@ -6,15 +6,16 @@
  * @param {string | null | undefined} pert_json
  * @param {number} n_rollouts
  * @param {number} seed
+ * @param {string | null} [models_json]
  * @returns {string}
  */
-export function simulate_action_json(grid_json, action_json, pert_json, n_rollouts, seed) {
-    let deferred7_0;
-    let deferred7_1;
+export function simulate_action_json(grid_json, action_json, pert_json, n_rollouts, seed, models_json) {
+    let deferred8_0;
+    let deferred8_1;
     try {
-        const val4 = +n_rollouts;
-        const val5 = +seed;
-        let ptr0, len0, ptr1, len1, ptr2, len2;
+        const val5 = +n_rollouts;
+        const val6 = +seed;
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
         try {
             ptr0 = passStringToWasm0(grid_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len0 = WASM_VECTOR_LEN;
@@ -22,24 +23,27 @@ export function simulate_action_json(grid_json, action_json, pert_json, n_rollou
             len1 = WASM_VECTOR_LEN;
             ptr2 = isLikeNone(pert_json) ? 0 : passStringToWasm0(pert_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len2 = WASM_VECTOR_LEN;
+            ptr3 = isLikeNone(models_json) ? 0 : passStringToWasm0(models_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len3 = WASM_VECTOR_LEN;
         } catch (e) {
+            if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
             if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
             if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
             if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
-        const ret = wasm.simulate_action_json(ptr0, len0, ptr1, len1, ptr2, len2, val4, val5);
-        var ptr6 = ret[0];
-        var len6 = ret[1];
+        const ret = wasm.simulate_action_json(ptr0, len0, ptr1, len1, ptr2, len2, val5, val6, ptr3, len3);
+        var ptr7 = ret[0];
+        var len7 = ret[1];
         if (ret[3]) {
-            ptr6 = 0; len6 = 0;
+            ptr7 = 0; len7 = 0;
             throw takeFromExternrefTable0(ret[2]);
         }
-        deferred7_0 = ptr6;
-        deferred7_1 = len6;
-        return getStringFromWasm0(ptr6, len6);
+        deferred8_0 = ptr7;
+        deferred8_1 = len7;
+        return getStringFromWasm0(ptr7, len7);
     } finally {
-        wasm.__wbindgen_free(deferred7_0, deferred7_1, 1);
+        wasm.__wbindgen_free(deferred8_0, deferred8_1, 1);
     }
 }
 
@@ -54,17 +58,18 @@ export function simulate_action_json(grid_json, action_json, pert_json, n_rollou
  * @param {number} n_rollouts
  * @param {number} seed
  * @param {number} top_k
+ * @param {string | null} [models_json]
  * @returns {string}
  */
-export function sweep_joint_strategies_json(grid_json, driver_number, stop1_laps_json, stop1_compounds_json, stop2_laps_json, stop2_compounds_json, pert_json, n_rollouts, seed, top_k) {
-    let deferred12_0;
-    let deferred12_1;
+export function sweep_joint_strategies_json(grid_json, driver_number, stop1_laps_json, stop1_compounds_json, stop2_laps_json, stop2_compounds_json, pert_json, n_rollouts, seed, top_k, models_json) {
+    let deferred13_0;
+    let deferred13_1;
     try {
-        const val7 = +driver_number;
-        const val8 = +n_rollouts;
-        const val9 = +seed;
-        const val10 = +top_k;
-        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5;
+        const val8 = +driver_number;
+        const val9 = +n_rollouts;
+        const val10 = +seed;
+        const val11 = +top_k;
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6;
         try {
             ptr0 = passStringToWasm0(grid_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len0 = WASM_VECTOR_LEN;
@@ -78,7 +83,10 @@ export function sweep_joint_strategies_json(grid_json, driver_number, stop1_laps
             len4 = WASM_VECTOR_LEN;
             ptr5 = isLikeNone(pert_json) ? 0 : passStringToWasm0(pert_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len5 = WASM_VECTOR_LEN;
+            ptr6 = isLikeNone(models_json) ? 0 : passStringToWasm0(models_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len6 = WASM_VECTOR_LEN;
         } catch (e) {
+            if (ptr6) { wasm.__wbindgen_free(ptr6, len6 * 1, 1); }
             if (ptr5) { wasm.__wbindgen_free(ptr5, len5 * 1, 1); }
             if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 1, 1); }
             if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
@@ -87,18 +95,18 @@ export function sweep_joint_strategies_json(grid_json, driver_number, stop1_laps
             if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
-        const ret = wasm.sweep_joint_strategies_json(ptr0, len0, val7, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, val8, val9, val10);
-        var ptr11 = ret[0];
-        var len11 = ret[1];
+        const ret = wasm.sweep_joint_strategies_json(ptr0, len0, val8, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, val9, val10, val11, ptr6, len6);
+        var ptr12 = ret[0];
+        var len12 = ret[1];
         if (ret[3]) {
-            ptr11 = 0; len11 = 0;
+            ptr12 = 0; len12 = 0;
             throw takeFromExternrefTable0(ret[2]);
         }
-        deferred12_0 = ptr11;
-        deferred12_1 = len11;
-        return getStringFromWasm0(ptr11, len11);
+        deferred13_0 = ptr12;
+        deferred13_1 = len12;
+        return getStringFromWasm0(ptr12, len12);
     } finally {
-        wasm.__wbindgen_free(deferred12_0, deferred12_1, 1);
+        wasm.__wbindgen_free(deferred13_0, deferred13_1, 1);
     }
 }
 
@@ -112,18 +120,19 @@ export function sweep_joint_strategies_json(grid_json, driver_number, stop1_laps
  * @param {number} n_rollouts
  * @param {number} seed
  * @param {boolean} include_sensitivity
+ * @param {string | null} [models_json]
  * @returns {string}
  */
-export function sweep_pit_window_json(grid_json, driver_number, candidate_laps_json, next_compound, actual_pit_lap, pert_json, n_rollouts, seed, include_sensitivity) {
-    let deferred11_0;
-    let deferred11_1;
+export function sweep_pit_window_json(grid_json, driver_number, candidate_laps_json, next_compound, actual_pit_lap, pert_json, n_rollouts, seed, include_sensitivity, models_json) {
+    let deferred12_0;
+    let deferred12_1;
     try {
-        const val5 = +driver_number;
-        const val6 = +(isLikeNone(actual_pit_lap) ? Number.MAX_SAFE_INTEGER : (actual_pit_lap) >> 0);
-        const val7 = +n_rollouts;
-        const val8 = +seed;
-        const val9 = +include_sensitivity;
-        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+        const val6 = +driver_number;
+        const val7 = +(isLikeNone(actual_pit_lap) ? Number.MAX_SAFE_INTEGER : (actual_pit_lap) >> 0);
+        const val8 = +n_rollouts;
+        const val9 = +seed;
+        const val10 = +include_sensitivity;
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4;
         try {
             ptr0 = passStringToWasm0(grid_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len0 = WASM_VECTOR_LEN;
@@ -133,25 +142,28 @@ export function sweep_pit_window_json(grid_json, driver_number, candidate_laps_j
             len2 = WASM_VECTOR_LEN;
             ptr3 = isLikeNone(pert_json) ? 0 : passStringToWasm0(pert_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
             len3 = WASM_VECTOR_LEN;
+            ptr4 = isLikeNone(models_json) ? 0 : passStringToWasm0(models_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len4 = WASM_VECTOR_LEN;
         } catch (e) {
+            if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 1, 1); }
             if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
             if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
             if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
             if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
-        const ret = wasm.sweep_pit_window_json(ptr0, len0, val5, ptr1, len1, ptr2, len2, val6, ptr3, len3, val7, val8, val9);
-        var ptr10 = ret[0];
-        var len10 = ret[1];
+        const ret = wasm.sweep_pit_window_json(ptr0, len0, val6, ptr1, len1, ptr2, len2, val7, ptr3, len3, val8, val9, val10, ptr4, len4);
+        var ptr11 = ret[0];
+        var len11 = ret[1];
         if (ret[3]) {
-            ptr10 = 0; len10 = 0;
+            ptr11 = 0; len11 = 0;
             throw takeFromExternrefTable0(ret[2]);
         }
-        deferred11_0 = ptr10;
-        deferred11_1 = len10;
-        return getStringFromWasm0(ptr10, len10);
+        deferred12_0 = ptr11;
+        deferred12_1 = len11;
+        return getStringFromWasm0(ptr11, len11);
     } finally {
-        wasm.__wbindgen_free(deferred11_0, deferred11_1, 1);
+        wasm.__wbindgen_free(deferred12_0, deferred12_1, 1);
     }
 }
 function __wbg_get_imports() {
