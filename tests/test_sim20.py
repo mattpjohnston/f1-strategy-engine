@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 from dataclasses import replace
 
@@ -11,6 +12,7 @@ from pydantic import ValidationError
 from f1strat.core.types import LapRecord, PitStopRecord, RaceData, RaceSpec
 from f1strat.models.pace_bayes import PriorParams
 from f1strat.sim.sim20 import (
+    JointStrategyOption,
     SimCarInitialState,
     SimInitialGrid,
     SimModelBundle,
@@ -19,6 +21,7 @@ from f1strat.sim.sim20 import (
     build_sim_grid_at_lap,
     simulate_20car_rollouts,
     simulate_undercut_pair_probability,
+    sweep_joint_strategy_grid,
     sweep_pit_window_regret,
 )
 from f1strat.sim.undercut import evaluate_undercut_benchmark
@@ -615,3 +618,69 @@ def test_sim20_wet_to_dry_transition_does_not_penalize_slicks_on_drying_track() 
     )
     opt_44 = next(o for o in curve.options if o.candidate_pit_lap == 44)
     assert opt_44.expected_finish_pos < 1.25
+
+
+def test_joint_1stop_vs_2stop_grid_respects_fia_rules_and_crn() -> None:
+    """Joint multi-stop grid compares legal 1-stop and 2-stop plans deterministically under CRN."""
+    base_grid = _sample_grid()
+    long_grid = base_grid.model_copy(
+        update={
+            "total_laps": 55,
+            "decision_lap": 12,
+            "cars": [
+                car.model_copy(
+                    update={
+                        "lap_number": 12,
+                        "compound": "MEDIUM",
+                        "start_compound": "MEDIUM",
+                        "used_medium": True,
+                        "used_soft": False,
+                        "used_hard": False,
+                    }
+                )
+                for car in base_grid.cars
+            ],
+        }
+    )
+    opts = sweep_joint_strategy_grid(
+        long_grid,
+        driver_number=1,
+        stop1_laps=[15, 22],
+        stop1_compounds=["MEDIUM", "HARD"],
+        stop2_laps=[34, 40],
+        stop2_compounds=["MEDIUM", "HARD"],
+        n_rollouts=100,
+        seed=77,
+        top_k=12,
+    )
+    assert all(isinstance(o, JointStrategyOption) for o in opts)
+    assert len(opts) > 0
+    # 1-stop on MEDIUM only (when started on MEDIUM) violates FIA 2-compound rule and is excluded.
+    assert not any(o.stop2_lap is None and o.stop1_compound == "MEDIUM" for o in opts)
+    # 2-stop MEDIUM -> MEDIUM is also illegal when started on MEDIUM.
+    assert not any(
+        o.stop2_lap is not None and o.stop1_compound == "MEDIUM" and o.stop2_compound == "MEDIUM"
+        for o in opts
+    )
+    # Must contain both legal 1-stop (HARD) and 2-stop plans.
+    assert any(o.stop2_lap is None and o.stop1_compound == "HARD" for o in opts)
+    assert any(o.stop2_lap is not None for o in opts)
+    # Sorted descending by expected_points (ties broken by lower expected_finish_pos).
+    for a, b in itertools.pairwise(opts):
+        assert (a.expected_points, -a.expected_finish_pos) >= (
+            b.expected_points,
+            -b.expected_finish_pos,
+        )
+    # Common Random Numbers repeatability.
+    opts_repeat = sweep_joint_strategy_grid(
+        long_grid,
+        driver_number=1,
+        stop1_laps=[15, 22],
+        stop1_compounds=["MEDIUM", "HARD"],
+        stop2_laps=[34, 40],
+        stop2_compounds=["MEDIUM", "HARD"],
+        n_rollouts=100,
+        seed=77,
+        top_k=12,
+    )
+    assert opts == opts_repeat

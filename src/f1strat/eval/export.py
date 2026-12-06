@@ -36,9 +36,11 @@ from f1strat.models.sc_hazard import (
     extract_sc_hazard_observations,
 )
 from f1strat.sim.sim20 import (
+    JointStrategyOption,
     PitWindowRegretCurve,
     SimModelBundle,
     build_sim_grid_at_lap,
+    sweep_joint_strategy_grid,
     sweep_pit_window_regret,
 )
 
@@ -201,6 +203,7 @@ class CaseStudyAuditBundle(BaseModel):
         "SIMULATED_COUNTERFACTUAL_NOT_OBSERVED"
     )
     regret_curve: PitWindowRegretCurve
+    joint_strategy_options: list[JointStrategyOption] = Field(default_factory=list)
     lap_timeline: list[LapTimelineFrame]
     key_events: list[KeyRaceEvent]
 
@@ -503,6 +506,31 @@ def export_case_study_bundle(
         include_sensitivity=True,
     )
 
+    joint_options: list[JointStrategyOption] = []
+    if not race.has_rain and (race.total_laps - spec.decision_lap) >= 22:
+        s1_cands = [
+            spec.decision_lap + 2,
+            spec.actual_pit_lap,
+            min(spec.actual_pit_lap + 3, race.total_laps - 14),
+        ]
+        mid_lap = min(
+            max(spec.actual_pit_lap + 16, (spec.actual_pit_lap + race.total_laps) // 2),
+            race.total_laps - 8,
+        )
+        s2_cands = [mid_lap, min(mid_lap + 4, race.total_laps - 6)]
+        joint_options = sweep_joint_strategy_grid(
+            grid,
+            driver_number=spec.target_driver_number,
+            stop1_laps=sorted(set(s1_cands)),
+            stop1_compounds=["MEDIUM", "HARD"],
+            stop2_laps=sorted(set(s2_cands)),
+            stop2_compounds=["MEDIUM", "HARD"],
+            models=sim_models,
+            n_rollouts=min(n_rollouts, 250),
+            seed=seed,
+            top_k=6,
+        )
+
     key_events.sort(key=lambda e: (e.lap_number, e.kind))
     return CaseStudyAuditBundle(
         slug=spec.slug,
@@ -523,6 +551,7 @@ def export_case_study_bundle(
         scored_target_h5=scored_pts,
         scored_h5_summary=scored_summary,
         regret_curve=regret_curve,
+        joint_strategy_options=joint_options,
         lap_timeline=timeline,
         key_events=key_events,
     )

@@ -196,6 +196,22 @@ class PitWindowRegretCurve(BaseModel):
     sensitivity: list[SensitivityEntry] = Field(default_factory=list)
 
 
+class JointStrategyOption(BaseModel):
+    """Ranked 1-stop vs 2-stop candidate strategy evaluated under shared CRN."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+
+    plan_label: str = Field(min_length=1)
+    stop1_lap: int = Field(ge=1)
+    stop1_compound: DryCompound
+    stop2_lap: int | None = Field(default=None, ge=1)
+    stop2_compound: DryCompound | None = None
+    expected_finish_pos: float = Field(ge=1.0, le=25.0, allow_inf_nan=False)
+    expected_points: float = Field(ge=0.0, le=25.0, allow_inf_nan=False)
+    prob_podium: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
+    expected_traffic_delay_s: float = Field(ge=0.0, allow_inf_nan=False)
+
+
 @dataclass(frozen=True)
 class SimModelBundle:
     """Optional fitted ML bundles wired into coupled 20-car rollouts."""

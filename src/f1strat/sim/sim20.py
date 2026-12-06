@@ -24,6 +24,7 @@ from f1strat.models.pit_policy import (
 )
 from f1strat.models.sc_hazard import prob_to_per_lap_hazard
 from f1strat.sim.grid import (
+    JointStrategyOption,
     PitWindowRegretCurve,
     SensitivityEntry,
     SimCarInitialState,
@@ -38,6 +39,7 @@ from f1strat.sim.grid import (
 
 __all__ = [
     "FIA_POINTS_TABLE",
+    "JointStrategyOption",
     "PitWindowRegretCurve",
     "SensitivityEntry",
     "SimCarInitialState",
@@ -49,6 +51,7 @@ __all__ = [
     "build_sim_grid_at_lap",
     "simulate_20car_rollouts",
     "simulate_undercut_pair_probability",
+    "sweep_joint_strategy_grid",
     "sweep_pit_window_regret",
 ]
 
@@ -238,6 +241,7 @@ def _run_coupled_rollouts_raw(
     horizon_end_lap: int,
     perturbation: SimPerturbation,
     allow_subsequent_stops: bool = True,
+    second_forced_stop: tuple[int, DryCompound] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Run vectorized (N, C) coupled rollouts; return ranks, final_time, traffic, sc, cover."""
     n_rollouts, n_cars = crn.alpha_draws.shape
@@ -361,6 +365,7 @@ def _run_coupled_rollouts_raw(
             crn=crn,
             perturbation=perturbation,
             allow_subsequent_stops=allow_subsequent_stops,
+            second_forced_stop=second_forced_stop,
             st_speed=st_speed,
             pace_drop_init=pace_drop_init,
             comp_off_arr=comp_off_arr,
@@ -412,6 +417,7 @@ def _run_coupled_rollouts_loop(
     crn: _CRNWorkspace,
     perturbation: SimPerturbation,
     allow_subsequent_stops: bool,
+    second_forced_stop: tuple[int, DryCompound] | None,
     st_speed: np.ndarray,
     pace_drop_init: np.ndarray,
     comp_off_arr: np.ndarray,
@@ -445,6 +451,8 @@ def _run_coupled_rollouts_loop(
     row_arange: np.ndarray,
     dry_mask_base: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    s2_lap = second_forced_stop[0] if second_forced_stop is not None else -1
+    s2_code = compound_code(second_forced_stop[1]) if second_forced_stop is not None else -1
     for step in range(n_laps):
         ln = grid.decision_lap + 1 + step
         lap_frac = float(np.clip(ln / float(max(grid.total_laps, 1)), 0.0, 1.0))
@@ -486,6 +494,8 @@ def _run_coupled_rollouts_loop(
         for c_i in range(n_cars):
             if forced_pit_lap[c_i] == ln:
                 pits_this_lap[:, c_i] = True
+        if s2_lap == ln:
+            pits_this_lap[:, target_idx] = True
 
         serve_dt_now = unserved_dt & (step == 1) & (~pits_this_lap)
 
@@ -493,6 +503,8 @@ def _run_coupled_rollouts_loop(
         if laps_rem >= 2.0:
             if allow_subsequent_stops:
                 forced_locked = is_forced_car & ((forced_pit_lap < 0) | (ln <= forced_pit_lap + 5))
+                if s2_lap > 0 and ln <= s2_lap + 5:
+                    forced_locked[target_idx] = True
             else:
                 forced_locked = is_forced_car
             min_age_ok = np.where(is_neut_lap[:, None], tyre_age >= 5.0, tyre_age >= 9.0)
@@ -732,8 +744,11 @@ def _run_coupled_rollouts_loop(
 
             is_f_pit = (forced_pit_lap[pc] == ln) & (forced_next_comp[pc] >= 0)
             new_c[is_f_pit] = forced_next_comp[pc[is_f_pit]]
+            is_s2_pit = (s2_lap == ln) & (pc == target_idx) & (s2_code >= 0)
+            if np.any(is_s2_pit):
+                new_c[is_s2_pit] = s2_code
 
-            riv_mask = ~is_f_pit
+            riv_mask = (~is_f_pit) & (~is_s2_pit)
             if np.any(riv_mask):
                 rr, rc = pr[riv_mask], pc[riv_mask]
                 cc_r = comp_code[rr, rc]
@@ -1106,3 +1121,112 @@ def simulate_undercut_pair_probability(
     prob_b_ahead = (n_wins + 1.0) / float(n_rollouts + 2)
     exp_post_gap = float(np.mean(final_time[:, idx_b] - final_time[:, idx_a]))
     return prob_b_ahead, exp_post_gap
+
+
+def sweep_joint_strategy_grid(
+    grid: SimInitialGrid,
+    driver_number: int,
+    stop1_laps: list[int],
+    stop1_compounds: list[DryCompound],
+    stop2_laps: list[int] | None = None,
+    stop2_compounds: list[DryCompound] | None = None,
+    *,
+    models: SimModelBundle | None = None,
+    horizon_end_lap: int | None = None,
+    n_rollouts: int = 300,
+    seed: int = 42,
+    top_k: int = 8,
+) -> list[JointStrategyOption]:
+    """Compare legal 1-stop and 2-stop target plans under shared Common Random Numbers."""
+    if n_rollouts < 1:
+        raise ValueError("n_rollouts must be >= 1")
+    end_lap = grid.total_laps if horizon_end_lap is None else min(horizon_end_lap, grid.total_laps)
+    if end_lap <= grid.decision_lap + 2:
+        raise ValueError("horizon_end_lap must leave room for pit candidates after decision_lap")
+
+    car = next((c for c in grid.cars if c.driver_number == driver_number), None)
+    if car is None:
+        raise ValueError(f"Target driver {driver_number} is not in SimInitialGrid")
+    target_idx = next(i for i, c in enumerate(grid.cars) if c.driver_number == driver_number)
+
+    init_used: set[str] = set()
+    if car.used_soft:
+        init_used.add("SOFT")
+    if car.used_medium:
+        init_used.add("MEDIUM")
+    if car.used_hard:
+        init_used.add("HARD")
+
+    candidates: list[tuple[str, int, DryCompound, int | None, DryCompound | None]] = []
+    seen: set[tuple[int, DryCompound, int | None, DryCompound | None]] = set()
+
+    for s1_lap in stop1_laps:
+        if not (grid.decision_lap < s1_lap < end_lap - 1):
+            continue
+        for s1_comp in stop1_compounds:
+            if grid.rainfall == 0 and len(init_used | {s1_comp}) < 2:
+                continue
+            key1 = (s1_lap, s1_comp, None, None)
+            if key1 not in seen:
+                seen.add(key1)
+                candidates.append((f"1-stop ({s1_comp})", s1_lap, s1_comp, None, None))
+
+    if stop2_laps is not None and stop2_compounds is not None:
+        for s1_lap in stop1_laps:
+            if not (grid.decision_lap < s1_lap < end_lap - 9):
+                continue
+            for s1_comp in stop1_compounds:
+                for s2_lap in stop2_laps:
+                    if s2_lap < s1_lap + 8 or s2_lap >= end_lap - 1:
+                        continue
+                    for s2_comp in stop2_compounds:
+                        if grid.rainfall == 0 and len(init_used | {s1_comp, s2_comp}) < 2:
+                            continue
+                        key2 = (s1_lap, s1_comp, s2_lap, s2_comp)
+                        if key2 not in seen:
+                            seen.add(key2)
+                            label = f"2-stop ({s1_comp} -> {s2_comp})"
+                            candidates.append((label, s1_lap, s1_comp, s2_lap, s2_comp))
+
+    if not candidates:
+        return []
+
+    bundle = models if models is not None else SimModelBundle()
+    n_laps = end_lap - grid.decision_lap
+    crn = _sample_crn_workspace(grid, n_rollouts, n_laps, seed, SimPerturbation())
+    pert = SimPerturbation()
+
+    options: list[JointStrategyOption] = []
+    for label, s1_lap, s1_comp, s2_lap, s2_comp in candidates:
+        s2_pair = (s2_lap, s2_comp) if (s2_lap is not None and s2_comp is not None) else None
+        ranks, _, traffic, _, _ = _run_coupled_rollouts_raw(
+            grid=grid,
+            forced_actions={driver_number: (s1_lap, s1_comp)},
+            target_driver=driver_number,
+            models=bundle,
+            crn=crn,
+            horizon_end_lap=end_lap,
+            perturbation=pert,
+            allow_subsequent_stops=False,
+            second_forced_stop=s2_pair,
+        )
+        pos = ranks[:, target_idx]
+        pts = _positions_to_points(pos)
+        options.append(
+            JointStrategyOption(
+                plan_label=label,
+                stop1_lap=s1_lap,
+                stop1_compound=s1_comp,
+                stop2_lap=s2_lap,
+                stop2_compound=s2_comp,
+                expected_finish_pos=float(np.mean(pos)),
+                expected_points=float(np.mean(pts)),
+                prob_podium=float(np.mean(pos <= 3)),
+                expected_traffic_delay_s=float(np.mean(traffic)),
+            )
+        )
+
+    options.sort(
+        key=lambda o: (-o.expected_points, o.expected_finish_pos, -o.prob_podium),
+    )
+    return options[:top_k]

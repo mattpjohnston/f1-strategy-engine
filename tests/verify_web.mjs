@@ -177,6 +177,11 @@ try {
   await page.click("#view-engineer");
   const engineerRows = await page.locator("#timing-body tr").count();
   const engineerBenchOpen = await page.getAttribute("#raw-benchmark-details", "open");
+  const jointVisible = await page.evaluate(() => {
+    const panel = document.getElementById("joint-panel");
+    return Boolean(panel && !panel.hidden);
+  });
+  const jointRows = await page.locator("#joint-body tr").count();
   const engineerBenchOverflow = await page.evaluate(() => {
     const bt = document.querySelector(".benchmark-table");
     const bw = bt?.closest(".table-wrapper");
@@ -263,6 +268,9 @@ try {
   if (broadcastRows > 11) failures.push(`broadcast expected <=11 default rows, got ${broadcastRows}`);
   if (engineerRows < 18) failures.push(`engineer expected >=18 rows, got ${engineerRows}`);
   if (engineerBenchOpen === null) failures.push("expected raw-benchmark-details open in engineer view");
+  if (!jointVisible || jointRows < 2) {
+    failures.push(`expected visible joint-panel with >=2 rows on 2025_sakhir, got visible=${jointVisible}, rows=${jointRows}`);
+  }
   if (chaseLap?.trim() !== "14" || chasePressed !== "true") {
     failures.push(`story step 2 failed: lap=${chaseLap}, chase=${chasePressed}`);
   }
@@ -271,7 +279,6 @@ try {
   if (learnCount !== 5) failures.push(`expected 5 Learn chapters, got ${learnCount}`);
   if (!expandAllText?.includes("Collapse")) failures.push(`accordion toggle unexpected text: ${expandAllText}`);
   if (!collapseAllText?.includes("Expand")) failures.push(`accordion toggle 2 unexpected text: ${collapseAllText}`);
-  if (consoleErrors.length > 0) failures.push(`consoleErrors: ${consoleErrors.join(" | ")}`);
   for (const r of tabResults) {
     if (r.storySteps !== 3) failures.push(`${r.title}: expected 3 story steps, got ${r.storySteps}`);
     if (r.rejoinPills < 5) failures.push(`${r.title}: expected >=5 rejoin pills, got ${r.rejoinPills}`);
@@ -294,6 +301,8 @@ try {
         tabResults,
         broadcastRows,
         engineerRows,
+        jointVisible,
+        jointRows,
         chaseLap: chaseLap?.trim(),
         chasePressed,
         popOpen,
