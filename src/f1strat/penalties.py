@@ -11,13 +11,17 @@ _PENALTY_RE = re.compile(
     r"(?P<sec>\d+)\s+SECOND\s+(?P<kind>TIME|STOP/GO)\s+PENALTY\s+FOR\s+CAR\s+(?P<car>\d+)",
     re.IGNORECASE,
 )
+_DRIVE_THROUGH_RE = re.compile(
+    r"DRIVE\s+THROUGH\s+PENALTY\s+FOR\s+CAR\s+(?P<car>\d+)",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
 class ActivePenalty:
     driver_number: int
     seconds: float
-    kind: str  # TIME | STOP/GO
+    kind: str  # TIME | STOP/GO | DRIVE_THROUGH
     issued_ts: float
     issued_lap: int | None
     message: str
@@ -48,21 +52,26 @@ class CausalPenaltyTracker:
             return
 
         m = _PENALTY_RE.search(msg_u)
-        if m is None:
-            return
+        if m is not None:
+            car = int(m.group("car"))
+            sec = float(m.group("sec"))
+            kind = m.group("kind").upper()
+        else:
+            m_dt = _DRIVE_THROUGH_RE.search(msg_u)
+            if m_dt is None:
+                return
+            car = int(m_dt.group("car"))
+            sec = 0.0
+            kind = "DRIVE_THROUGH"
 
-        car = int(m.group("car"))
-        sec = float(m.group("sec"))
-        kind = m.group("kind").upper()
-
-        # FIA announces "PENALTY SERVED - 5 SECOND TIME PENALTY FOR CAR X" after serving.
+        # FIA announces "PENALTY SERVED - ..." after serving.
         if (
             "PENALTY SERVED" in msg_u
             or "DELETED" in msg_u
             or "RESCINDED" in msg_u
             or "CANCELLED" in msg_u
         ):
-            self._clear_matching(car, sec)
+            self._clear_matching(car, sec, kind)
             return
 
         pen = ActivePenalty(
@@ -89,12 +98,12 @@ class CausalPenaltyTracker:
         else:
             self._active.pop(car, None)
 
-    def _clear_matching(self, car: int, seconds: float) -> None:
+    def _clear_matching(self, car: int, seconds: float, kind: str) -> None:
         pending = self._active.get(car)
         if pending is None or len(pending) == 0:
             return
         for idx, p in enumerate(pending):
-            if abs(p.seconds - seconds) < 0.5:
+            if p.kind == kind and abs(p.seconds - seconds) < 0.5:
                 del pending[idx]
                 break
         if not pending:
@@ -102,6 +111,9 @@ class CausalPenaltyTracker:
 
     def unserved_seconds(self, driver_number: int) -> float:
         return sum(p.seconds for p in self._active.get(driver_number, []))
+
+    def has_unserved_drive_through(self, driver_number: int) -> bool:
+        return any(p.kind == "DRIVE_THROUGH" for p in self._active.get(driver_number, []))
 
     def active_penalties(self, driver_number: int) -> tuple[ActivePenalty, ...]:
         return tuple(self._active.get(driver_number, []))

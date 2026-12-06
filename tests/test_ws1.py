@@ -100,3 +100,39 @@ def test_pit_corrected_positions_accounts_for_stops_and_penalties() -> None:
         pit_loss_s=22.0,
     )
     assert ranks == {2: 1, 3: 2, 1: 3}
+
+
+def test_penalty_tracker_handles_drive_through_lifecycle() -> None:
+    """Drive-through penalties are tracked without adding box seconds and clear when served."""
+    tracker = CausalPenaltyTracker()
+    tracker.observe(
+        RaceControlEvent(
+            event_ts=500.0,
+            lap_number=32,
+            category="Other",
+            flag="",
+            message=(
+                "FIA STEWARDS: DRIVE THROUGH PENALTY FOR CAR 63 (RUS) - "
+                "LEAVING THE TRACK AND GAINING AN ADVANTAGE"
+            ),
+        )
+    )
+    assert tracker.has_unserved_drive_through(63) is True
+    assert tracker.unserved_seconds(63) == 0.0
+    assert len(tracker.active_penalties(63)) == 1
+    assert tracker.active_penalties(63)[0].kind == "DRIVE_THROUGH"
+
+    tracker.observe(
+        RaceControlEvent(
+            event_ts=700.0,
+            lap_number=35,
+            category="Other",
+            flag="",
+            message=(
+                "FIA STEWARDS: PENALTY SERVED - DRIVE THROUGH PENALTY FOR CAR 63 (RUS) - "
+                "LEAVING THE TRACK AND GAINING AN ADVANTAGE"
+            ),
+        )
+    )
+    assert tracker.has_unserved_drive_through(63) is False
+    assert tracker.active_penalties(63) == ()
