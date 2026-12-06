@@ -3,16 +3,16 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="light dark" />
+    <meta name="color-scheme" content="dark light" />
     <script>
       try {
         const stored = localStorage.getItem("color-scheme");
-        document.querySelector('meta[name="color-scheme"]').content = stored ?? "light dark";
+        document.querySelector('meta[name="color-scheme"]').content = stored ?? "dark light";
       } catch {
-        // Storage unavailable; keep system preference.
+        // Storage unavailable; keep default dark-first color scheme.
       }
     </script>
-    <title>F1 Strategy Replay Inspector</title>
+    <title>F1 Strategy Pit-Wall Telemetry &amp; Replay Inspector</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
@@ -21,9 +21,12 @@
     <header class="site-header">
       <div class="header-inner">
         <div class="header-title">
-          <h1>F1 strategy replay inspector</h1>
+          <div class="brand-line">
+            <span class="f1-mark" aria-hidden="true"></span>
+            <h1>F1 pit-wall strategy replay inspector</h1>
+          </div>
           <p class="header-sub">
-            Strictly causal hybrid physics and probabilistic ML evaluated on unseen 2025 and 2026 Grands Prix.
+            Strictly causal hybrid physics and probabilistic ML evaluated out of sample across 86 Grands Prix (2023 to 2026).
           </p>
         </div>
         <button
@@ -32,8 +35,8 @@
           class="theme-toggle"
           aria-label="Toggle color scheme"
         >
-          <span class="theme-label-dark">Dark theme</span>
-          <span class="theme-label-light">Light theme</span>
+          <span class="theme-label-light">Light sheet</span>
+          <span class="theme-label-dark">Dark pit wall</span>
         </button>
       </div>
     </header>
@@ -52,7 +55,7 @@
       <div id="status-banner" class="status-banner" role="status" hidden></div>
 
       <article id="case-panel" role="tabpanel" class="case-panel" tabindex="0">
-        <header class="case-header">
+        <header id="case-hero" class="case-header">
           <div>
             <h2 id="case-title" class="case-title">Loading replay bundle...</h2>
             <p id="case-subtitle" class="case-subtitle"></p>
@@ -60,22 +63,60 @@
           <dl id="case-meta" class="case-meta"></dl>
         </header>
 
-        <!-- ZONE 1: CAUSAL LAP SCRUBBER & TIMING TOWER -->
+        <!-- ZONE 1: 3D CIRCUIT TELEMETRY STAGE, SCRUBBER, TIMING TOWER & CAUSAL STINTS -->
         <section aria-labelledby="scrubber-heading" class="inspector-section">
           <div class="section-top">
             <div>
-              <h3 id="scrubber-heading">Causal lap scrubber</h3>
+              <h3 id="scrubber-heading">Live 3D circuit stage and causal lap scrubber</h3>
               <p class="section-desc">
-                Every posterior slope, H=+5 forecast, penalty badge, and rival pit probability on lap L uses only events finished on or before lap L.
+                All car spacing, pit-rejoin projection, degradation posteriors, H=+5 forecasts, penalties, and rival pit hazards on lap L use strictly events finished by lap L.
               </p>
             </div>
             <div class="scrubber-actions">
               <button type="button" id="btn-decision-lap" class="btn-secondary">
-                Jump to decision lap
+                Decision lap
               </button>
               <button type="button" id="btn-play" class="btn-secondary" aria-pressed="false">
                 Play laps
               </button>
+            </div>
+          </div>
+
+          <div id="fia-rail" class="fia-rail" data-status="GREEN">
+            <span id="fia-flag-badge" class="fia-flag-badge mono">GREEN FLAG</span>
+            <div id="lap-telemetry-strip" class="telemetry-strip mono"></div>
+          </div>
+
+          <div class="track-stage-shell">
+            <div class="track-toolbar">
+              <div class="track-controls" role="group" aria-label="3D circuit camera controls">
+                <button type="button" id="cam-3d" class="cam-btn" aria-pressed="true">
+                  3D telemetry
+                </button>
+                <button type="button" id="cam-top" class="cam-btn" aria-pressed="false">
+                  Top-down pit wall
+                </button>
+                <button type="button" id="cam-orbit" class="cam-btn" aria-pressed="false">
+                  Auto-orbit
+                </button>
+              </div>
+              <div class="track-zoom-controls">
+                <button type="button" id="cam-zoom-in" class="cam-btn mono" aria-label="Zoom in">
+                  +
+                </button>
+                <button type="button" id="cam-zoom-out" class="cam-btn mono" aria-label="Zoom out">
+                  -
+                </button>
+              </div>
+            </div>
+            <canvas
+              id="track-canvas"
+              class="track-canvas"
+              aria-label="Interactive 3D circuit animation showing all 20 car positions by causal gap to leader and counterfactual pit rejoin position"
+            ></canvas>
+            <div class="track-legend mono">
+              <span>S1 Red / S2 Sky / S3 Amber sectors</span>
+              <span class="legend-sim">Dashed blue ring = simulated pit rejoin window</span>
             </div>
           </div>
 
@@ -85,7 +126,7 @@
                 Leader lap <strong id="lap-readout" class="mono">1</strong> of
                 <span id="lap-total" class="mono">57</span>
               </label>
-              <div id="lap-telemetry-strip" class="telemetry-strip mono"></div>
+              <span class="slider-hint mono">Use arrow keys or drag slider to inspect race evolution</span>
             </div>
             <input
               type="range"
@@ -99,31 +140,41 @@
             <div id="event-markers" class="event-markers" aria-label="Key race events"></div>
           </div>
 
-          <div
-            tabindex="0"
-            role="region"
-            aria-labelledby="timing-caption"
-            class="table-wrapper"
-          >
-            <table id="timing-table" class="timing-table">
-              <caption id="timing-caption">
-                Point-in-time race state, pit-corrected virtual order, and causal model outputs
-              </caption>
-              <thead>
-                <tr>
-                  <th scope="col">Driver</th>
-                  <th scope="col">Pos</th>
-                  <th scope="col">Pit-corr</th>
-                  <th scope="col">Tyre / age</th>
-                  <th scope="col">Gap</th>
-                  <th scope="col">Penalty</th>
-                  <th scope="col">Deg slope</th>
-                  <th scope="col">H=+5 pred (±80% ACI)</th>
-                  <th scope="col">Next-lap pit prob</th>
-                </tr>
-              </thead>
-              <tbody id="timing-body"></tbody>
-            </table>
+          <div class="tower-grid">
+            <div
+              tabindex="0"
+              role="region"
+              aria-labelledby="timing-caption"
+              class="table-wrapper"
+            >
+              <table id="timing-table" class="timing-table">
+                <caption id="timing-caption">
+                  Point-in-time F1 timing tower, virtual pit-corrected rank, and causal model outputs
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Driver</th>
+                    <th scope="col">Pos</th>
+                    <th scope="col">Pit-corr</th>
+                    <th scope="col">Tyre / age</th>
+                    <th scope="col">Gap</th>
+                    <th scope="col">Pen</th>
+                    <th scope="col">Deg slope</th>
+                    <th scope="col">H=+5 pred (±80%)</th>
+                    <th scope="col">Pit prob</th>
+                  </tr>
+                </thead>
+                <tbody id="timing-body"></tbody>
+              </table>
+            </div>
+
+            <aside aria-labelledby="stints-heading" class="stint-panel">
+              <h4 id="stints-heading">Causal tyre stint progression (L1 to lap L)</h4>
+              <p class="stint-note">
+                Built strictly from frames completed up to the selected lap. Zero future stints shown.
+              </p>
+              <div id="stint-rows" class="stint-rows"></div>
+            </aside>
           </div>
         </section>
 
@@ -136,19 +187,21 @@
             <span class="epistemic-badge badge-scored">Scored against observed race outcomes</span>
             <h3 id="scored-heading">Ex-ante H=+5 pace forecasts vs actual clean laps</h3>
             <p class="section-desc">
-              Each prediction for target lap t+5 was issued strictly at lap t before lap t+1 began.
-              Shaded band shows online 80% Adaptive Conformal Inference interval width.
+              Each forecast for target lap t+5 was issued strictly at lap t before lap t+1 started. Shaded band shows online 80% Adaptive Conformal Inference interval.
             </p>
           </div>
           <dl id="scored-kpis" class="kpi-strip"></dl>
           <figure class="chart-figure">
-            <svg
-              id="scored-chart"
-              class="data-svg"
-              viewBox="0 0 820 280"
-              role="img"
-              aria-label="Ex-ante H+5 predicted lap time with 80 percent ACI band versus actual lap times"
-            ></svg>
+            <div class="chart-stage">
+              <svg
+                id="scored-chart"
+                class="data-svg"
+                viewBox="0 0 820 280"
+                role="img"
+                aria-label="Ex-ante H+5 predicted lap time with 80 percent ACI band versus actual lap times"
+              ></svg>
+              <div id="scored-tooltip" class="chart-tooltip mono" hidden></div>
+            </div>
             <figcaption id="scored-caption" class="chart-caption"></figcaption>
           </figure>
         </section>
@@ -164,20 +217,22 @@
             </span>
             <h3 id="simulated-heading">Coupled 20-car pit-window regret and sensitivity</h3>
             <p class="section-desc">
-              Generated from the causal decision-lap grid using 600 Common Random Numbers rollouts
-              with calibrated rival pit cover (ML-2), traffic blocking (ML-3), and SC/VSC hazard (SCB1).
+              Generated from the causal decision-lap grid using 600 Common Random Numbers rollouts with calibrated rival pit cover (ML-2), traffic blocking (ML-3), and SC/VSC hazard (SCB1).
             </p>
           </div>
 
           <div class="sim-grid">
             <figure class="chart-figure">
-              <svg
-                id="regret-chart"
-                class="data-svg"
-                viewBox="0 0 560 270"
-                role="img"
-                aria-label="Expected FIA points and regret across candidate pit laps"
-              ></svg>
+              <div class="chart-stage">
+                <svg
+                  id="regret-chart"
+                  class="data-svg"
+                  viewBox="0 0 560 270"
+                  role="img"
+                  aria-label="Simulated expected championship points by candidate pit lap"
+                ></svg>
+                <div id="regret-tooltip" class="chart-tooltip mono" hidden></div>
+              </div>
               <figcaption id="regret-caption" class="chart-caption"></figcaption>
             </figure>
 
@@ -186,7 +241,12 @@
               <p class="sensitivity-note">
                 Select a perturbation to inspect how expected points and optimal pit lap move.
               </p>
-              <div id="sensitivity-list" class="sensitivity-list" role="radiogroup" aria-label="Sensitivity perturbations"></div>
+              <div
+                id="sensitivity-list"
+                role="radiogroup"
+                aria-label="Unobserved assumption perturbations"
+                class="sensitivity-list"
+              ></div>
               <div id="sensitivity-detail" class="sensitivity-detail mono"></div>
             </div>
           </div>
@@ -195,7 +255,7 @@
             tabindex="0"
             role="region"
             aria-labelledby="regret-table-caption"
-            class="table-wrapper compact-table"
+            class="table-wrapper"
           >
             <table class="regret-table">
               <caption id="regret-table-caption">
@@ -219,19 +279,19 @@
         </section>
 
         <!-- ZONE 4: 86-RACE BENCHMARK SCORECARD -->
-        <section aria-labelledby="benchmark-heading" class="inspector-section">
+        <section aria-labelledby="benchmark-heading" class="inspector-section benchmark-section">
           <h3 id="benchmark-heading">Full 86-race out-of-sample benchmark scorecard</h3>
           <p id="benchmark-sub" class="section-desc">
-            Every model was trained strictly on 2023 and 2024 races and scored on unseen 2025 and 2026 Grands Prix, including negative results.
+            Evaluated on unseen 2025 and regulation-shift 2026 seasons after strictly causal training on 40 prior races.
           </p>
           <div
             tabindex="0"
             role="region"
-            aria-labelledby="benchmark-table-caption"
-            class="table-wrapper compact-table"
+            aria-labelledby="benchmark-caption"
+            class="table-wrapper"
           >
             <table class="benchmark-table">
-              <caption id="benchmark-table-caption">
+              <caption id="benchmark-caption">
                 Out-of-sample validation summary across 2025 and 2026 holdout seasons
               </caption>
               <thead>
@@ -251,9 +311,7 @@
     </main>
 
     <footer class="site-footer">
-      <p>
-        Derived model outputs only. No raw FOM or OpenF1 telemetry payloads are shipped in this static bundle.
-      </p>
+      <p>Derived telemetry and model outputs only. No raw FOM or OpenF1 payloads are shipped in this static bundle.</p>
     </footer>
 
     <script type="module" src="./app.js"></script>
