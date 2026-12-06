@@ -318,8 +318,9 @@ def load_race(spec: RaceSpec, data_dir: Path) -> RaceData:
             continue
         pts = p.date.timestamp()
         code, _ = driver_meta.get(p.driver_number, (str(p.driver_number), "Unknown"))
-        _, comp_before, _, age_before = lookup_stint(p.driver_number, p.lap_number)
-        _, comp_after, _, _ = lookup_stint(p.driver_number, p.lap_number + 1)
+        comp_before, comp_after, age_before = resolve_pit_compounds(
+            stints_by_driver.get(p.driver_number, []), p.lap_number
+        )
         is_neut = _overlaps_neutralized(pts - 5.0, pts + lane, neutralized)
         pit_records.append(
             PitStopRecord(
@@ -348,6 +349,65 @@ def load_race(spec: RaceSpec, data_dir: Path) -> RaceData:
         neutralized=neutralized,
         has_rain=has_rain,
         median_clean_lap=median_clean,
+    )
+
+
+def resolve_pit_compounds(
+    stints: list[RawStintPayload],
+    pit_lap: int,
+) -> tuple[str, str, int]:
+    """Match a pit stop to (compound_before, compound_after, tyre_age_before).
+
+    Handles two OpenF1 stint-indexing conventions without future leakage:
+    1) Tracks where the pit entry/box precedes the finish line so the new stint's
+       `lap_start` equals `pit_lap`.
+    2) Races where OpenF1 delays `next_stint.lap_start` by 2-4 laps after `pit_lap`.
+    """
+    if not stints:
+        return ("UNKNOWN", "UNKNOWN", max(0, pit_lap - 1))
+
+    ordered = sorted(stints, key=lambda s: (s.stint_number, s.lap_start or 1))
+    # Case 1: New stint begins right on pit_lap.
+    for idx in range(1, len(ordered)):
+        curr = ordered[idx]
+        if (curr.lap_start or 1) == pit_lap:
+            prev = ordered[idx - 1]
+            p_start = prev.lap_start or 1
+            p_age0 = prev.tyre_age_at_start or 0
+            age_before = max(0, p_age0 + max(0, (pit_lap - 1) - p_start))
+            return (
+                (prev.compound or "UNKNOWN").upper(),
+                (curr.compound or "UNKNOWN").upper(),
+                age_before,
+            )
+
+    # Case 2: Standard pit-in on pit_lap; find active stint before and next stint after.
+    before_idx = 0
+    for idx, s in enumerate(ordered):
+        if (s.lap_start or 1) <= pit_lap:
+            before_idx = idx
+        else:
+            break
+    before = ordered[before_idx]
+    b_start = before.lap_start or 1
+    b_age0 = before.tyre_age_at_start or 0
+    age_before = max(0, b_age0 + max(0, pit_lap - b_start))
+
+    after_idx = before_idx
+    for idx, s in enumerate(ordered):
+        if (s.lap_start or 1) <= pit_lap + 1:
+            after_idx = idx
+        else:
+            break
+    if after_idx == before_idx and before_idx + 1 < len(ordered):
+        nxt = ordered[before_idx + 1]
+        if (nxt.lap_start or 1) <= pit_lap + 10:
+            after_idx = before_idx + 1
+    after = ordered[after_idx]
+    return (
+        (before.compound or "UNKNOWN").upper(),
+        (after.compound or "UNKNOWN").upper(),
+        age_before,
     )
 
 

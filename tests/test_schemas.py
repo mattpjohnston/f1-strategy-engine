@@ -9,6 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from f1strat.core.snapshot import CarSnapshot, RaceSnapshot
+from f1strat.ingest.loader import resolve_pit_compounds
 from f1strat.ingest.schemas import (
     RawLapPayload,
     RawStintPayload,
@@ -112,3 +113,45 @@ def test_race_snapshot_rejects_nan_bad_probs_and_extra_fields() -> None:
     # Unknown extra field rejected (extra="forbid")
     with pytest.raises(ValidationError):
         RaceSnapshot.model_validate({**snap.model_dump(), "unexpected_field": 123})
+
+
+def test_resolve_pit_compounds_handles_same_lap_and_delayed_openf1_stints() -> None:
+    # Pattern 1 (e.g. Melbourne/Montreal): Stint 2 starts ON pit lap 34.
+    stints_same_lap = [
+        RawStintPayload.model_validate(
+            {
+                "driver_number": 4,
+                "stint_number": 1,
+                "lap_start": 4,
+                "compound": "INTERMEDIATE",
+                "tyre_age_at_start": 0,
+            }
+        ),
+        RawStintPayload.model_validate(
+            {"driver_number": 4, "stint_number": 2, "lap_start": 34, "compound": "HARD"}
+        ),
+    ]
+    c_before, c_after, age_before = resolve_pit_compounds(stints_same_lap, 34)
+    assert c_before == "INTERMEDIATE"
+    assert c_after == "HARD"
+    assert age_before == 29
+
+    # Pattern 2 (e.g. Miami 2025): Pit logged on L29, OpenF1 starts Stint 2 on L33.
+    stints_delayed = [
+        RawStintPayload.model_validate(
+            {
+                "driver_number": 81,
+                "stint_number": 1,
+                "lap_start": 1,
+                "compound": "MEDIUM",
+                "tyre_age_at_start": 0,
+            }
+        ),
+        RawStintPayload.model_validate(
+            {"driver_number": 81, "stint_number": 2, "lap_start": 33, "compound": "HARD"}
+        ),
+    ]
+    c_before2, c_after2, age_before2 = resolve_pit_compounds(stints_delayed, 29)
+    assert c_before2 == "MEDIUM"
+    assert c_after2 == "HARD"
+    assert age_before2 == 28
