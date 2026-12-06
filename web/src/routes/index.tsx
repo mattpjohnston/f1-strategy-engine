@@ -693,7 +693,7 @@ function PitWallReplayApp() {
       </Show>
 
       <Show when={navSection() === "learn"}>
-        <LearnSection />
+        <LearnSection activeBundle={currentBundle()} />
       </Show>
 
       <Show when={navSection() === "replay"}>

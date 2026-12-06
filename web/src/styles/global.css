@@ -60,34 +60,50 @@ body {
   -webkit-backdrop-filter: blur(12px);
 }
 
+input[type="range"],
 #lap-slider {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
   height: 6px;
-  border-radius: 3px;
-  background: rgba(149, 159, 177, 0.25);
+  border-radius: 999px;
+  background: rgba(149, 159, 177, 0.28);
+  accent-color: #00d2be;
   cursor: pointer;
 }
 
+input[type="range"]::-webkit-slider-thumb,
 #lap-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
   width: 16px;
   height: 16px;
-  border-radius: 2px;
+  border-radius: 50%;
+  background: #00d2be;
+  border: 2px solid #0b0e14;
+  cursor: pointer;
+}
+
+#lap-slider::-webkit-slider-thumb {
+  border-radius: 3px;
   background: #ff1e2d;
   border: 2px solid #f4f5f7;
+}
+
+input[type="range"]::-moz-range-thumb,
+#lap-slider::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #00d2be;
+  border: 2px solid #0b0e14;
   cursor: pointer;
 }
 
 #lap-slider::-moz-range-thumb {
-  width: 16px;
-  height: 16px;
-  border-radius: 2px;
+  border-radius: 3px;
   background: #ff1e2d;
   border: 2px solid #f4f5f7;
-  cursor: pointer;
 }
 
 [popover] {

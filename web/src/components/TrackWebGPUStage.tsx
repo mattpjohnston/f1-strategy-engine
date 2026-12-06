@@ -266,6 +266,37 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
         const pitGroup = new THREE.Group();
         scene.add(pitGroup);
 
+        // Grounded architectural telemetry reference grid beneath the circuit ribbon
+        const floorGroup = new THREE.Group();
+        const gridColor = latest.isLight ? 0x64748b : 0x38bdf8;
+        const gridMat = new THREE.MeshBasicMaterial({
+          color: gridColor,
+          transparent: true,
+          opacity: 0.12,
+          side: THREE.DoubleSide,
+        });
+        for (const r of [4, 8, 12, 16, 20]) {
+          const ringGeo = new THREE.RingGeometry(r - 0.025, r + 0.025, 96);
+          ringGeo.rotateX(-Math.PI / 2);
+          const ringMesh = new THREE.Mesh(ringGeo, gridMat);
+          ringMesh.position.y = -0.18;
+          floorGroup.add(ringMesh);
+        }
+        const spokeMat = new THREE.LineBasicMaterial({
+          color: gridColor,
+          transparent: true,
+          opacity: 0.1,
+        });
+        for (let a = 0; a < 12; a++) {
+          const ang = (a / 12) * Math.PI * 2;
+          const spokeGeo = new THREE.BufferGeometry().setFromPoints([
+            new THREE.Vector3(Math.cos(ang) * 2.5, -0.18, Math.sin(ang) * 2.5),
+            new THREE.Vector3(Math.cos(ang) * 20.5, -0.18, Math.sin(ang) * 20.5),
+          ]);
+          floorGroup.add(new THREE.Line(spokeGeo, spokeMat));
+        }
+        scene.add(floorGroup);
+
         // TSL shader node material for animated racing ghost halo (compiles to WGSL / GLSL)
         const ghostPulse = TSL.sin(TSL.time.mul(3.4)).mul(0.35).add(0.85);
         const ghostMat = new THREE.MeshStandardNodeMaterial();
@@ -453,7 +484,7 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
           roadMatRef = roadMat;
           trackGroup.add(new THREE.Mesh(roadGeo, roadMat));
 
-          // TSL animated sector centerline accents (S1 Red / S2 Cyan / S3 Amber)
+          // TSL animated sector centerline accents with travelling telemetry pulse (S1 Red / S2 Cyan / S3 Amber)
           const secHex = [0xe8002d, 0x27f4d2, 0xf59e0b];
           sectorLines.forEach((coords, sIdx) => {
             if (coords.length < 6) return;
@@ -464,15 +495,36 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
             const tubeGeo = new THREE.TubeGeometry(
               new THREE.CatmullRomCurve3(curvePts, false),
               Math.max(16, curvePts.length),
-              0.055,
+              0.058,
               6,
               false,
             );
             const secNodeMat = new THREE.MeshStandardNodeMaterial();
+            const secPulse = TSL.sin(TSL.uv().x.mul(28.0).sub(TSL.time.mul(3.5)))
+              .mul(0.28)
+              .add(0.82);
             secNodeMat.colorNode = TSL.color(secHex[sIdx]);
-            secNodeMat.emissiveNode = TSL.color(secHex[sIdx]).mul(TSL.float(0.65));
+            secNodeMat.emissiveNode = TSL.color(secHex[sIdx]).mul(secPulse);
             trackGroup.add(new THREE.Mesh(tubeGeo, secNodeMat));
           });
+
+          // Luminous outer track kerb shoulder accents along perimeter
+          const kerbPts = [...pts, pts[0]];
+          const kerbGeo = new THREE.TubeGeometry(
+            new THREE.CatmullRomCurve3(kerbPts, true),
+            Math.max(64, pts.length * 2),
+            0.028,
+            5,
+            true,
+          );
+          const kerbMat = new THREE.MeshStandardMaterial({
+            color: latest.isLight ? 0x94a3b8 : 0x334155,
+            emissive: 0x0f172a,
+            roughness: 0.65,
+          });
+          const kerbMesh = new THREE.Mesh(kerbGeo, kerbMat);
+          kerbMesh.position.y = -0.025;
+          trackGroup.add(kerbMesh);
 
           // Pit lane ribbon
           const pitPts = builtProfile.pitSpline.map(toWorld);
@@ -492,18 +544,21 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
             pitGroup.add(new THREE.Mesh(pitGeo, pitMat));
           }
 
-          // Start/Finish Gantry at index 0
+          // Start/Finish Gantry pillars + overhead signal bridge at index 0
           const p0 = pts[0];
           const p1 = pts[1];
           const sfTan = new THREE.Vector3().subVectors(p1, p0).normalize();
           const sfYaw = Math.atan2(sfTan.x, sfTan.z);
           const gantry = new THREE.Group();
-          const bar = new THREE.Mesh(
-            new THREE.BoxGeometry(1.45, 0.14, 0.18),
-            new THREE.MeshStandardMaterial({ color: 0xe8002d, emissive: 0x991b1b }),
-          );
-          bar.position.y = 0.85;
-          gantry.add(bar);
+          const barMat = new THREE.MeshStandardMaterial({ color: 0xe8002d, emissive: 0x991b1b });
+          const pillarMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.6 });
+          const bar = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.14, 0.18), barMat);
+          bar.position.y = 0.88;
+          const pLeft = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.9, 0.1), pillarMat);
+          pLeft.position.set(-0.7, 0.45, 0);
+          const pRight = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.9, 0.1), pillarMat);
+          pRight.position.set(0.7, 0.45, 0);
+          gantry.add(bar, pLeft, pRight);
           gantry.position.copy(p0);
           gantry.rotation.y = sfYaw;
           trackGroup.add(gantry);
@@ -816,6 +871,7 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
           document.removeEventListener("visibilitychange", onVisChange);
           disposeObject3DTree(trackGroup);
           disposeObject3DTree(pitGroup);
+          disposeObject3DTree(floorGroup);
           disposeObject3DTree(ghostGroup);
           ghostMat.dispose();
           rainGeo.dispose();

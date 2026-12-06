@@ -25,16 +25,16 @@ const s = stylex.create({
     position: "relative",
     maxWidth: "1440px",
     margin: "0 auto",
-    padding: "36px 28px 26px",
+    padding: "24px 28px 18px",
     display: "grid",
     gridTemplateColumns: "minmax(0, 1.15fr) minmax(0, 0.85fr)",
-    gap: "28px",
+    gap: "24px",
     alignItems: "center",
     zIndex: 2,
     "@media (max-width: 960px)": {
       gridTemplateColumns: "1fr",
-      padding: "24px 16px 20px",
-      gap: "18px",
+      padding: "18px 16px 16px",
+      gap: "16px",
     },
   },
   leftCol: {
@@ -394,6 +394,9 @@ export function HeroTelemetryStage(props: HeroTelemetryStageProps) {
           data-hero-stagger=""
           class="parallax-circuit-backdrop"
           {...stylex.attrs(s.circuitStage)}
+          style={{
+            background: `radial-gradient(circle at 50% 45%, ${activeTeamColor()}18 0%, transparent 70%)`,
+          }}
         >
           <svg
             viewBox="0 0 900 440"
