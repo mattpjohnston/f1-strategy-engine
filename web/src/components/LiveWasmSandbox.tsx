@@ -227,11 +227,13 @@ export function LiveWasmSandbox(props: LiveWasmSandboxProps) {
       Math.max(cands[0] + 16, Math.floor((cands[0] + grid.total_laps) / 2)),
     );
 
+    const candidatePitLapsBuf = new Int32Array(cands);
     const req: WasmSweepRequest = {
       requestId: seq,
       grid,
       driverNumber: driverNum(),
       candidatePitLaps: cands,
+      candidatePitLapsBuf,
       nextCompound: compound(),
       actualPitLap: driverNum() === props.defaultDriverNumber ? props.actualPitLap : null,
       stop2Laps:
@@ -248,7 +250,7 @@ export function LiveWasmSandbox(props: LiveWasmSandboxProps) {
       nRollouts: rollouts(),
       seed: 42,
     };
-    workerRef.postMessage(req);
+    workerRef.postMessage(req, [candidatePitLapsBuf.buffer]);
   };
 
   const maxPts = createMemo(() => {

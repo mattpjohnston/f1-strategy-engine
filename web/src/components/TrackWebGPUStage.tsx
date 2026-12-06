@@ -21,17 +21,6 @@ export interface TrackWebGPUStageProps {
   onModeChange?: (mode: CameraMode) => void;
 }
 
-interface Car3DBase {
-  group: {
-    position: { set: (x: number, y: number, z: number) => void };
-    rotation: { y: number };
-    visible: boolean;
-  };
-  bodyMat: { color: { set: (c: string) => void } };
-  haloMat: { color: { set: (c: string) => void } };
-  driverNumber: number;
-}
-
 const styles = stylex.create({
   wrapper: {
     position: "relative",
@@ -245,6 +234,8 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
           antialias: true,
           alpha: true,
         });
+        renderer.toneMapping = THREE.AgXToneMapping;
+        renderer.toneMappingExposure = 1.05;
         await renderer.init();
         if (disposed) {
           renderer.dispose();
@@ -292,32 +283,77 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
         ghostGroup.visible = false;
         scene.add(ghostGroup);
 
-        const carPool: Car3DBase[] = [];
-        for (let i = 0; i < 20; i++) {
-          const g = new THREE.Group();
-          const bodyMat = new THREE.MeshStandardMaterial({
-            color: 0x9ca3af,
-            roughness: 0.3,
-            metalness: 0.45,
-          });
-          const body = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.15, 0.88), bodyMat);
-          body.position.y = 0.11;
-          const nose = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.11, 0.34), bodyMat);
-          nose.position.set(0, 0.09, 0.5);
-          const wing = new THREE.Mesh(
-            new THREE.BoxGeometry(0.56, 0.06, 0.18),
-            new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.6 }),
-          );
-          wing.position.set(0, 0.24, -0.38);
-          const haloMat = new THREE.MeshBasicMaterial({ color: 0x27f4d2 });
-          const halo = new THREE.Mesh(new THREE.RingGeometry(0.36, 0.48, 24), haloMat);
-          halo.rotation.x = -Math.PI / 2;
-          halo.position.y = 0.03;
-          g.add(body, nose, wing, halo);
-          g.visible = false;
-          scene.add(g);
-          carPool.push({ group: g, bodyMat, haloMat, driverNumber: -1 });
+        // 3-layer InstancedMesh pool (sculpted open-wheel chassis + rear wing + selection halo)
+        const MAX_CARS = 20;
+        const f1Shape = new THREE.Shape();
+        f1Shape.moveTo(-0.07, 0.56);
+        f1Shape.lineTo(0.07, 0.56);
+        f1Shape.lineTo(0.11, 0.28);
+        f1Shape.lineTo(0.22, 0.16);
+        f1Shape.lineTo(0.23, -0.14);
+        f1Shape.lineTo(0.15, -0.36);
+        f1Shape.lineTo(0.11, -0.44);
+        f1Shape.lineTo(-0.11, -0.44);
+        f1Shape.lineTo(-0.15, -0.36);
+        f1Shape.lineTo(-0.23, -0.14);
+        f1Shape.lineTo(-0.22, 0.16);
+        f1Shape.lineTo(-0.11, 0.28);
+        f1Shape.closePath();
+
+        const chassisGeo = new THREE.ExtrudeGeometry(f1Shape, {
+          depth: 0.13,
+          bevelEnabled: true,
+          bevelThickness: 0.025,
+          bevelSize: 0.02,
+          bevelSegments: 2,
+        });
+        chassisGeo.rotateX(Math.PI / 2);
+        chassisGeo.translate(0, 0.16, 0);
+
+        const wingGeo = new THREE.BoxGeometry(0.56, 0.06, 0.16);
+        wingGeo.translate(0, 0.24, -0.38);
+
+        const haloGeo = new THREE.RingGeometry(0.36, 0.48, 24);
+        haloGeo.rotateX(-Math.PI / 2);
+        haloGeo.translate(0, 0.03, 0);
+
+        const chassisMat = new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          roughness: 0.28,
+          metalness: 0.48,
+        });
+        const wingMat = new THREE.MeshStandardMaterial({
+          color: 0x111827,
+          roughness: 0.55,
+          metalness: 0.2,
+        });
+        const haloMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+
+        const carChassisInst = new THREE.InstancedMesh(chassisGeo, chassisMat, MAX_CARS);
+        const carWingInst = new THREE.InstancedMesh(wingGeo, wingMat, MAX_CARS);
+        const carHaloInst = new THREE.InstancedMesh(haloGeo, haloMat, MAX_CARS);
+        carChassisInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        carWingInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        carHaloInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        carChassisInst.frustumCulled = false;
+        carWingInst.frustumCulled = false;
+        carHaloInst.frustumCulled = false;
+
+        const initMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
+        const initColor = new THREE.Color(0x9ca3af);
+        for (let i = 0; i < MAX_CARS; i++) {
+          carChassisInst.setMatrixAt(i, initMatrix);
+          carWingInst.setMatrixAt(i, initMatrix);
+          carHaloInst.setMatrixAt(i, initMatrix);
+          carChassisInst.setColorAt(i, initColor);
+          carHaloInst.setColorAt(i, initColor);
         }
+        carChassisInst.instanceMatrix.needsUpdate = true;
+        carWingInst.instanceMatrix.needsUpdate = true;
+        carHaloInst.instanceMatrix.needsUpdate = true;
+        if (carChassisInst.instanceColor) carChassisInst.instanceColor.needsUpdate = true;
+        if (carHaloInst.instanceColor) carHaloInst.instanceColor.needsUpdate = true;
+        scene.add(carChassisInst, carWingInst, carHaloInst);
 
         // Wet weather droplet points (Silverstone rain frames)
         const rainCount = 420;
@@ -341,23 +377,39 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
         rainPoints.visible = false;
         scene.add(rainPoints);
 
+        const toWorldInto = (
+          p: { x: number; y: number; z: number },
+          out: InstanceType<typeof THREE.Vector3>,
+        ) => out.set(p.x * WORLD_SCALE, p.z * 3.4, -p.y * WORLD_SCALE);
+
         const toWorld = (p: { x: number; y: number; z: number }) =>
           new THREE.Vector3(p.x * WORLD_SCALE, p.z * 3.4, -p.y * WORLD_SCALE);
 
+        const disposeObject3DTree = (root: {
+          children: unknown[];
+          geometry?: { dispose?: () => void };
+          material?: unknown;
+        }) => {
+          while (root.children.length > 0) {
+            const child = root.children.pop() as typeof root | undefined;
+            if (!child) continue;
+            disposeObject3DTree(child);
+            child.geometry?.dispose?.();
+            const mat = child.material;
+            if (Array.isArray(mat)) {
+              for (const m of mat) (m as { dispose?: () => void }).dispose?.();
+            } else if (mat) {
+              (mat as { dispose?: () => void }).dispose?.();
+            }
+          }
+        };
+
+        let roadMatRef: InstanceType<typeof THREE.MeshStandardMaterial> | null = null;
         let builtProfile: TrackProfile = getTrackProfile(latest.slug);
         const buildTrackGeometry = (slug: string) => {
-          while (trackGroup.children.length > 0) {
-            const child = trackGroup.children.pop();
-            if (child && "geometry" in child && child.geometry) {
-              (child.geometry as { dispose?: () => void }).dispose?.();
-            }
-          }
-          while (pitGroup.children.length > 0) {
-            const child = pitGroup.children.pop();
-            if (child && "geometry" in child && child.geometry) {
-              (child.geometry as { dispose?: () => void }).dispose?.();
-            }
-          }
+          disposeObject3DTree(trackGroup);
+          disposeObject3DTree(pitGroup);
+          roadMatRef = null;
 
           builtProfile = getTrackProfile(slug);
           const pts = builtProfile.spline.points.map(toWorld);
@@ -398,6 +450,7 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
             metalness: 0.1,
             side: THREE.DoubleSide,
           });
+          roadMatRef = roadMat;
           trackGroup.add(new THREE.Mesh(roadGeo, roadMat));
 
           // TSL animated sector centerline accents (S1 Red / S2 Cyan / S3 Amber)
@@ -483,7 +536,36 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
         let simClock = 0;
         let lastTs = performance.now();
 
+        // Zero-allocation scratch math objects for the rAF hot loop
+        const scratchPos = new THREE.Vector3();
+        const scratchNext = new THREE.Vector3();
+        const scratchTargetWorld = new THREE.Vector3();
+        const scratchProj = new THREE.Vector3();
+        const scratchGhostPos = new THREE.Vector3();
+        const scratchGhostNext = new THREE.Vector3();
+        const scratchCallout = new THREE.Vector3();
+        const scratchCarPos = new THREE.Vector3();
+        const scratchCarScale = new THREE.Vector3();
+        const scratchCarQuat = new THREE.Quaternion();
+        const scratchUpAxis = new THREE.Vector3(0, 1, 0);
+        const scratchMat4 = new THREE.Matrix4();
+        const scratchHiddenMat4 = new THREE.Matrix4().makeScale(0, 0, 0);
+        const scratchColor = new THREE.Color();
+        const desiredCamPos = new THREE.Vector3(0, 18, 22);
+        const desiredLookTarget = new THREE.Vector3(0, 0.3, 0);
+        const smoothCamPos = new THREE.Vector3(0, 18, 22);
+        const smoothLookTarget = new THREE.Vector3(0, 0.3, 0);
+        let cameraSnapNext = true;
+        let stageVisible = true;
+
+        const scheduleNextFrame = () => {
+          if (disposed || !stageVisible || document.hidden || rafId !== 0) return;
+          lastTs = performance.now();
+          rafId = requestAnimationFrame(renderFrame);
+        };
+
         const renderFrame = (now: number) => {
+          rafId = 0;
           if (disposed) return;
           const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
           lastTs = now;
@@ -501,55 +583,65 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
           if (isWet) {
             rainPoints.rotation.y = simClock * 0.15;
           }
+          if (roadMatRef) {
+            roadMatRef.roughness = isWet ? 0.22 : 0.72;
+            roadMatRef.metalness = isWet ? 0.35 : 0.1;
+          }
 
           const leader = cars[0];
           const basePhase = leader
             ? ((((latest.frame?.lap_number ?? 1) * 0.14 + simClock * 0.045) % 1) + 1) % 1
             : 0.08;
 
-          let targetWorld = new THREE.Vector3(0, 0, 0);
+          scratchTargetWorld.set(0, 0, 0);
           let hasTarget = false;
           screenLabels.length = 0;
 
-          const count = Math.min(carPool.length, cars.length);
-          for (let i = 0; i < carPool.length; i++) {
-            const slot = carPool[i];
+          const count = Math.min(MAX_CARS, cars.length);
+          for (let i = 0; i < MAX_CARS; i++) {
             if (i >= count) {
-              slot.group.visible = false;
+              carChassisInst.setMatrixAt(i, scratchHiddenMat4);
+              carWingInst.setMatrixAt(i, scratchHiddenMat4);
+              carHaloInst.setMatrixAt(i, scratchHiddenMat4);
               continue;
             }
             const c = cars[i];
             const phase = (((basePhase - c.gap_to_leader_s / prof.refLapS) % 1) + 1) % 1;
-            const nextP = sampleSplineAtPhase(prof, phase + 0.006);
             const curP = sampleSplineAtPhase(prof, phase);
-            const wPos = toWorld(curP);
-            const wNext = toWorld(nextP);
-            const heading = Math.atan2(wNext.x - wPos.x, wNext.z - wPos.z);
+            const nextP = sampleSplineAtPhase(prof, phase + 0.006);
+            toWorldInto(curP, scratchPos);
+            toWorldInto(nextP, scratchNext);
+            const heading = Math.atan2(scratchNext.x - scratchPos.x, scratchNext.z - scratchPos.z);
 
             const isTarget = c.driver_number === latest.targetDn;
-            slot.group.visible = true;
-            slot.group.position.set(wPos.x, wPos.y + 0.05, wPos.z);
-            slot.group.rotation.y = heading;
-            slot.bodyMat.color.set(getTeamColor(c.team_name));
-            slot.haloMat.color.set(isTarget ? "#27f4d2" : "#ffffff");
-            (slot.group as { scale?: { setScalar: (v: number) => void } }).scale?.setScalar(
-              isTarget ? 1.25 : 0.92,
-            );
+            const scaleScalar = isTarget ? 1.25 : 0.92;
+            scratchCarPos.set(scratchPos.x, scratchPos.y + 0.05, scratchPos.z);
+            scratchCarQuat.setFromAxisAngle(scratchUpAxis, heading);
+            scratchCarScale.setScalar(scaleScalar);
+            scratchMat4.compose(scratchCarPos, scratchCarQuat, scratchCarScale);
+
+            carChassisInst.setMatrixAt(i, scratchMat4);
+            carWingInst.setMatrixAt(i, scratchMat4);
+            carHaloInst.setMatrixAt(i, scratchMat4);
+
+            scratchColor.set(getTeamColor(c.team_name));
+            carChassisInst.setColorAt(i, scratchColor);
+            scratchColor.set(isTarget ? "#27f4d2" : "#ffffff");
+            carHaloInst.setColorAt(i, scratchColor);
 
             if (isTarget) {
-              targetWorld = wPos.clone();
+              scratchTargetWorld.copy(scratchPos);
               hasTarget = true;
             }
 
             if (isTarget || i < 4) {
-              const proj = wPos
-                .clone()
-                .add(new THREE.Vector3(0, 0.55, 0))
-                .project(camera);
-              if (proj.z < 1) {
+              scratchProj.copy(scratchPos);
+              scratchProj.y += 0.55;
+              scratchProj.project(camera);
+              if (scratchProj.z < 1) {
                 screenLabels.push({
-                  x: (proj.x * 0.5 + 0.5) * hudCanvas.clientWidth,
-                  y: (-proj.y * 0.5 + 0.5) * hudCanvas.clientHeight,
+                  x: (scratchProj.x * 0.5 + 0.5) * hudCanvas.clientWidth,
+                  y: (-scratchProj.y * 0.5 + 0.5) * hudCanvas.clientHeight,
                   text: `P${c.live_position} ${c.driver_code}`,
                   bg: isTarget ? "#0f766e" : "rgba(15, 23, 42, 0.85)",
                   fg: "#f8fafc",
@@ -557,6 +649,11 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
               }
             }
           }
+          carChassisInst.instanceMatrix.needsUpdate = true;
+          carWingInst.instanceMatrix.needsUpdate = true;
+          carHaloInst.instanceMatrix.needsUpdate = true;
+          if (carChassisInst.instanceColor) carChassisInst.instanceColor.needsUpdate = true;
+          if (carHaloInst.instanceColor) carHaloInst.instanceColor.needsUpdate = true;
 
           // Holographic blue pit-rejoin ghost car driven by selected What-If pit lap
           const targetCar = cars.find((c) => c.driver_number === latest.targetDn);
@@ -566,21 +663,23 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
             const pitPenS =
               (prof.pitLossS || 22.0) + Math.min(8.0, Math.max(0.0, latest.delayS * 0.25));
             const ghostPhase = (((targetPhase - pitPenS / prof.refLapS) % 1) + 1) % 1;
-            const gp = toWorld(sampleSplineAtPhase(prof, ghostPhase));
-            const gpNext = toWorld(sampleSplineAtPhase(prof, ghostPhase + 0.006));
+            toWorldInto(sampleSplineAtPhase(prof, ghostPhase), scratchGhostPos);
+            toWorldInto(sampleSplineAtPhase(prof, ghostPhase + 0.006), scratchGhostNext);
             ghostGroup.visible = true;
-            ghostGroup.position.set(gp.x, gp.y + 0.07, gp.z);
-            ghostGroup.rotation.y = Math.atan2(gpNext.x - gp.x, gpNext.z - gp.z);
+            ghostGroup.position.set(scratchGhostPos.x, scratchGhostPos.y + 0.07, scratchGhostPos.z);
+            ghostGroup.rotation.y = Math.atan2(
+              scratchGhostNext.x - scratchGhostPos.x,
+              scratchGhostNext.z - scratchGhostPos.z,
+            );
 
-            const gProj = gp
-              .clone()
-              .add(new THREE.Vector3(0, 0.72, 0))
-              .project(camera);
-            if (gProj.z < 1) {
+            scratchProj.copy(scratchGhostPos);
+            scratchProj.y += 0.72;
+            scratchProj.project(camera);
+            if (scratchProj.z < 1) {
               const lapTag = latest.pitLap ? `L${latest.pitLap} ` : "";
               screenLabels.push({
-                x: (gProj.x * 0.5 + 0.5) * hudCanvas.clientWidth,
-                y: (-gProj.y * 0.5 + 0.5) * hudCanvas.clientHeight,
+                x: (scratchProj.x * 0.5 + 0.5) * hudCanvas.clientWidth,
+                y: (-scratchProj.y * 0.5 + 0.5) * hudCanvas.clientHeight,
                 text: `${lapTag}REJOIN (~+${pitPenS.toFixed(0)}s)`,
                 bg: "rgba(30, 58, 138, 0.92)",
                 fg: "#93c5fd",
@@ -590,21 +689,33 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
             ghostGroup.visible = false;
           }
 
-          // Camera positioning
+          // Exponentially damped camera positioning
           if (latest.camMode === "chase" && hasTarget) {
             const dist = 7.5 / zoomLevel;
-            const cx = targetWorld.x + Math.sin(yawOffset) * dist;
-            const cz = targetWorld.z + Math.cos(yawOffset) * dist;
-            const cy = targetWorld.y + 4.4 / zoomLevel;
-            camera.position.set(cx, cy, cz);
-            camera.lookAt(targetWorld);
+            desiredCamPos.set(
+              scratchTargetWorld.x + Math.sin(yawOffset) * dist,
+              scratchTargetWorld.y + 4.4 / zoomLevel,
+              scratchTargetWorld.z + Math.cos(yawOffset) * dist,
+            );
+            desiredLookTarget.copy(scratchTargetWorld);
           } else {
             const dist = 25.0 / zoomLevel;
             const cy = Math.sin(pitchAngle) * dist;
             const horiz = Math.cos(pitchAngle) * dist;
-            camera.position.set(Math.sin(yawOffset) * horiz, cy, Math.cos(yawOffset) * horiz);
-            camera.lookAt(0, 0.3, 0);
+            desiredCamPos.set(Math.sin(yawOffset) * horiz, cy, Math.cos(yawOffset) * horiz);
+            desiredLookTarget.set(0, 0.3, 0);
           }
+          if (cameraSnapNext) {
+            smoothCamPos.copy(desiredCamPos);
+            smoothLookTarget.copy(desiredLookTarget);
+            cameraSnapNext = false;
+          } else {
+            const damp = 1 - Math.exp(-8.5 * dt);
+            smoothCamPos.lerp(desiredCamPos, damp);
+            smoothLookTarget.lerp(desiredLookTarget, damp);
+          }
+          camera.position.copy(smoothCamPos);
+          camera.lookAt(smoothLookTarget);
 
           renderer.render(scene, camera);
 
@@ -635,11 +746,12 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
             hCtx.fillStyle = "rgba(148, 163, 184, 0.82)";
             hCtx.font = "500 10px ui-sans-serif, system-ui, sans-serif";
             for (const c of prof.callouts) {
-              const cp = toWorld(sampleSplineAtPhase(prof, c.idxFrac));
-              const proj = cp.add(new THREE.Vector3(0, 0.35, 0)).project(camera);
-              if (proj.z >= 1) continue;
-              const cx = (proj.x * 0.5 + 0.5) * hw;
-              const cy = (-proj.y * 0.5 + 0.5) * hh;
+              toWorldInto(sampleSplineAtPhase(prof, c.idxFrac), scratchCallout);
+              scratchCallout.y += 0.35;
+              scratchCallout.project(camera);
+              if (scratchCallout.z >= 1) continue;
+              const cx = (scratchCallout.x * 0.5 + 0.5) * hw;
+              const cy = (-scratchCallout.y * 0.5 + 0.5) * hh;
               if (cx > 28 && cx < hw - 28 && cy > 26 && cy < hh - 26) {
                 hCtx.fillText(c.label, cx, cy);
               }
@@ -657,8 +769,34 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
             hCtx.fillText("Blue ghost = simulated pit rejoin", 12, hh - 14);
           }
 
-          rafId = requestAnimationFrame(renderFrame);
+          scheduleNextFrame();
         };
+
+        const io = new IntersectionObserver(
+          (entries) => {
+            stageVisible = entries.some((entry) => entry.isIntersecting);
+            if (stageVisible && !document.hidden) {
+              scheduleNextFrame();
+            } else if (!stageVisible && rafId !== 0) {
+              cancelAnimationFrame(rafId);
+              rafId = 0;
+            }
+          },
+          { threshold: 0.05 },
+        );
+        io.observe(glCanvas);
+
+        const onVisChange = () => {
+          if (document.hidden) {
+            if (rafId !== 0) {
+              cancelAnimationFrame(rafId);
+              rafId = 0;
+            }
+          } else if (stageVisible) {
+            scheduleNextFrame();
+          }
+        };
+        document.addEventListener("visibilitychange", onVisChange);
 
         forceRenderFn = () => {
           syncLatest();
@@ -666,10 +804,31 @@ export function TrackWebGPUStage(props: TrackWebGPUStageProps) {
             activeRebuildTrack(latest.slug);
           }
         };
-        rafId = requestAnimationFrame(renderFrame);
+        // Render frame 0 synchronously so initial visual state is immediately visible
+        renderFrame(performance.now());
 
         activeThreeDestroy = () => {
-          cancelAnimationFrame(rafId);
+          if (rafId !== 0) {
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
+          io.disconnect();
+          document.removeEventListener("visibilitychange", onVisChange);
+          disposeObject3DTree(trackGroup);
+          disposeObject3DTree(pitGroup);
+          disposeObject3DTree(ghostGroup);
+          ghostMat.dispose();
+          rainGeo.dispose();
+          (rainPoints.material as { dispose?: () => void }).dispose?.();
+          chassisGeo.dispose();
+          chassisMat.dispose();
+          wingGeo.dispose();
+          wingMat.dispose();
+          haloGeo.dispose();
+          haloMat.dispose();
+          carChassisInst.dispose();
+          carWingInst.dispose();
+          carHaloInst.dispose();
           renderer.dispose();
         };
       } catch {

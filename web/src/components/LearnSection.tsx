@@ -1,6 +1,7 @@
 import * as stylex from "@stylexjs/stylex";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { LEARN_CHAPTERS } from "../data/stories";
+import { createLocalProgressStore, type ProgressSnapshotV1 } from "../lib/progressStore";
 import {
   F1_CROSS_LAB_LINKS,
   F1_SOURCES,
@@ -10,7 +11,9 @@ import {
 } from "../lib/socratic";
 import { tokens } from "../styles/tokens.stylex";
 
-const MASTERY_STORAGE_KEY = "f1strat-mastery-v1";
+const progressStore = createLocalProgressStore("f1-strategy-lab", {
+  legacyKey: "f1strat-mastery-v1",
+});
 
 const styles = stylex.create({
   section: {
@@ -256,6 +259,7 @@ export function LearnSection() {
   const [activeScenarioId, setActiveScenarioId] = createSignal(PIT_WALL_SCENARIOS[0].id);
   const [decisions, setDecisions] = createSignal<Record<string, string>>({});
   const [copiedMsg, setCopiedMsg] = createSignal(false);
+  const [exportedMsg, setExportedMsg] = createSignal(false);
 
   // Interactive bake-off & sabotage controls across chapters 1-4
   const [leakageOn, setLeakageOn] = createSignal(false);
@@ -264,18 +268,18 @@ export function LearnSection() {
   const [plattCalibrated, setPlattCalibrated] = createSignal(true);
   const [scModelChoice, setScModelChoice] = createSignal<"scb1" | "ml4_gbdt">("scb1");
 
-  onSettled(() => {
-    try {
-      const raw = localStorage.getItem(MASTERY_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Record<string, string>;
-        if (parsed && typeof parsed === "object") {
-          setDecisions(parsed);
-        }
-      }
-    } catch {
-      // Ignore malformed localStorage entries
+  const decisionsFromSnapshot = (snap: ProgressSnapshotV1): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const [id, entry] of Object.entries(snap.decisions)) {
+      if (entry.chosenOption) out[id] = entry.chosenOption;
     }
+    return out;
+  };
+
+  onSettled(() => {
+    void progressStore.load().then((snap) => {
+      setDecisions(decisionsFromSnapshot(snap));
+    });
   });
 
   const activeScenario = createMemo(
@@ -288,13 +292,29 @@ export function LearnSection() {
   const trueRubberDeg = createMemo(() => observedSlopeSPerLap() + fuelBurnSPerLap());
 
   const commitDecision = (optionId: string) => {
-    const next = { ...decisions(), [activeScenario().id]: optionId };
-    setDecisions(next);
+    const scenarioId = activeScenario().id;
+    setDecisions((prev) => ({ ...prev, [scenarioId]: optionId }));
+    void progressStore.recordDecision(scenarioId, optionId).then((snap) => {
+      setDecisions(decisionsFromSnapshot(snap));
+    });
+  };
+
+  const exportProgressSnapshot = async () => {
+    const json = await progressStore.exportJson();
     try {
-      localStorage.setItem(MASTERY_STORAGE_KEY, JSON.stringify(next));
+      const blob = new Blob([json], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "f1-strategy-lab-progress.json";
+      a.click();
+      URL.revokeObjectURL(url);
     } catch {
-      // Ignore storage quota errors
+      // Fallback for environments blocking programmatic downloads
+      await navigator.clipboard?.writeText(json).catch(() => undefined);
     }
+    setExportedMsg(true);
+    window.setTimeout(() => setExportedMsg(false), 2600);
   };
 
   const copySocraticPacket = async () => {
@@ -380,6 +400,14 @@ export function LearnSection() {
             onClick={() => void copySocraticPacket()}
           >
             {copiedMsg() ? "Copied Socratic Packet" : "Copy Socratic Packet"}
+          </button>
+          <button
+            type="button"
+            id="btn-export-progress"
+            {...stylex.attrs(styles.toggleBtn)}
+            onClick={() => void exportProgressSnapshot()}
+          >
+            {exportedMsg() ? "Exported Progress JSON" : "Export Progress JSON"}
           </button>
           <button
             type="button"
