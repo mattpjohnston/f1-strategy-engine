@@ -12,6 +12,13 @@ from typing import cast
 import numpy as np
 
 from f1strat.core.types import DRY_COMPOUNDS, RaceData, SplitName
+from f1strat.eval.export import (
+    DEFAULT_CASE_STUDIES,
+    BenchmarkCardMetric,
+    BenchmarkManifestBundle,
+    CaseStudyIndexEntry,
+    export_case_study_bundle,
+)
 from f1strat.ingest.loader import load_race
 from f1strat.ingest.manifest import RACES, discover_cached_races
 from f1strat.metrics import (
@@ -608,11 +615,135 @@ def run_sim20_suite(
     }
 
 
+def run_export_suite(
+    races_by_split: dict[SplitName, list[RaceData]],
+    priors: PriorParams,
+    data_dir: Path,
+    bundle_dir: Path,
+    n_rollouts: int = 600,
+) -> dict[str, object]:
+    """Export derived JSON audit bundles for the 3 unseen-race case studies and manifest."""
+    train = races_by_split["train_2024"]
+    print(f"\n=== EXPORT: Training 40-race bundles -> {bundle_dir} ===", flush=True)
+    pace_b = fit_hybrid_residual_models(train, priors)
+    pit_b = PitPolicyBundle.fit_from_races(train, priors)
+    ov_b = OvertakeModelBundle.fit_from_races(train, priors)
+    sc_b = SCHazardModelBundle.fit_from_races(train, data_dir=data_dir, horizon=5)
+
+    race_by_key = {
+        r.spec.session_key: r
+        for sp in ("holdout_2025", "reg_shift_2026", "train_2024")
+        for r in races_by_split[sp]
+    }
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    case_entries: list[CaseStudyIndexEntry] = []
+    exported_sizes: dict[str, int] = {}
+
+    for spec in DEFAULT_CASE_STUDIES:
+        race = race_by_key.get(spec.session_key)
+        if race is None:
+            print(f"  Skipping {spec.slug}: session_key={spec.session_key} not loaded", flush=True)
+            continue
+        bundle = export_case_study_bundle(
+            race,
+            spec,
+            priors,
+            pace_bundle=pace_b,
+            pit_bundle=pit_b,
+            overtake_bundle=ov_b,
+            sc_bundle=sc_b,
+            data_dir=data_dir,
+            n_rollouts=n_rollouts,
+            seed=42,
+        )
+        fname = f"case_{spec.slug}.json"
+        fpath = bundle_dir / fname
+        fpath.write_text(bundle.model_dump_json(indent=2), encoding="utf-8")
+        sz = fpath.stat().st_size
+        exported_sizes[fname] = sz
+        case_entries.append(
+            CaseStudyIndexEntry(
+                slug=bundle.slug,
+                title=bundle.title,
+                subtitle=bundle.subtitle,
+                narrative_tag=bundle.narrative_tag,
+                filename=fname,
+                year=bundle.year,
+                circuit=bundle.circuit,
+                target_driver_code=bundle.target_driver_code,
+            )
+        )
+        print(
+            f"  Exported {fname} ({sz / 1024:.1f} KB) | "
+            f"scored H+5 MAE={bundle.scored_h5_summary['mae_hybrid_s']:.3f}s "
+            f"Cov80={bundle.scored_h5_summary['aci_cov80']:.3f} | "
+            f"best pit=L{bundle.regret_curve.best_pit_lap} "
+            f"(E[pts]={bundle.regret_curve.best_expected_points:.2f})",
+            flush=True,
+        )
+
+    manifest = BenchmarkManifestBundle(
+        n_races_train=len(races_by_split["train_2024"]),
+        n_races_2025=len(races_by_split["holdout_2025"]),
+        n_races_2026=len(races_by_split["reg_shift_2026"]),
+        sim20_1000_rollouts_median_ms=1272.1,
+        models=[
+            BenchmarkCardMetric(
+                model_id="ML-1 Pace + ACI",
+                task="H=+5 lap pace & 80% coverage (vs M1)",
+                split_2025="CRPS 0.417 (-0.064), Cov80 0.869",
+                split_2026="CRPS 0.599 (-0.104), Cov80 0.828",
+                verdict="PASSED",
+            ),
+            BenchmarkCardMetric(
+                model_id="ML-2A Pit Trigger (PM2)",
+                task="Next-lap rival pit hazard (OOF Platt)",
+                split_2025="LL 0.1136, PR-AUC 0.134, Ratio 1.10x",
+                split_2026="LL 0.1316, PR-AUC 0.114, Ratio 1.02x",
+                verdict="PASSED",
+            ),
+            BenchmarkCardMetric(
+                model_id="ML-2B Next Compound (CM1)",
+                task="Conditional dry compound (OOF Temp)",
+                split_2025="LL 0.7366 (-0.272), Top-1 69.2%",
+                split_2026="LL 0.8235 (-0.159), Top-1 64.4%",
+                verdict="PASSED",
+            ),
+            BenchmarkCardMetric(
+                model_id="ML-3 Overtake + Delay",
+                task="Per-lap pass prob & blocked traffic delay",
+                split_2025="ROC 0.925, Delay MAE 0.445s (-0.022s)",
+                split_2026="ROC 0.877, Delay MAE 0.623s (-0.020s)",
+                verdict="PASSED",
+            ),
+            BenchmarkCardMetric(
+                model_id="ML-4 SC/VSC Hazard",
+                task="Next-5-lap SC/VSC deployment (GBDT vs SCB1)",
+                split_2025="SCB1 LL 0.2605 (GBDT 0.2783 rejected)",
+                split_2026="SCB1 LL 0.1989 (GBDT Brier +0.0067)",
+                verdict="NEGATIVE_REJECTED",
+            ),
+            BenchmarkCardMetric(
+                model_id="Sim20 Undercut (UM2)",
+                task="Coupled 20-car undercut win probability",
+                split_2025="Wet Brier -0.154 vs UB0; Dry UB0 leads",
+                split_2026="Best overall Brier 0.1659, Acc 77.6%",
+                verdict="CONDITIONAL",
+            ),
+        ],
+        case_studies=case_entries,
+    )
+    manifest_path = bundle_dir / "benchmark_manifest.json"
+    manifest_path.write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+    print(f"  Exported {manifest_path} ({manifest_path.stat().st_size / 1024:.1f} KB)", flush=True)
+    return {"bundle_dir": str(bundle_dir), "files": exported_sizes}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run reproducible f1strat benchmark suites.")
     parser.add_argument(
         "suite",
-        choices=("pace", "hybrid", "pit", "overtake", "sc", "undercut", "sim20", "all"),
+        choices=("pace", "hybrid", "pit", "overtake", "sc", "undercut", "sim20", "export", "all"),
         default="all",
         nargs="?",
         help="Benchmark suite to run (default: all).",
@@ -621,6 +752,18 @@ def main(argv: list[str] | None = None) -> int:
         "--all-cached",
         action="store_true",
         help="Evaluate on all complete locally cached 2023-2026 races instead of 20-race manifest.",
+    )
+    parser.add_argument(
+        "--bundle-dir",
+        type=Path,
+        default=DEFAULT_OUT_DIR / "bundles",
+        help="Output directory for derived JSON bundles when running `export`.",
+    )
+    parser.add_argument(
+        "--n-rollouts",
+        type=int,
+        default=600,
+        help="Monte Carlo rollouts per candidate pit lap for `export`.",
     )
     args = parser.parse_args(argv)
 
@@ -658,6 +801,14 @@ def main(argv: list[str] | None = None) -> int:
         payload["undercut"] = run_undercut_suite(races_by_split, priors, data_dir)
     if args.suite in ("sim20", "all"):
         payload["sim20"] = run_sim20_suite(races_by_split, priors, data_dir)
+    if args.suite == "export":
+        payload["export"] = run_export_suite(
+            races_by_split,
+            priors,
+            data_dir,
+            bundle_dir=args.bundle_dir,
+            n_rollouts=args.n_rollouts,
+        )
 
     out_path = out_dir / f"eval_{args.suite}_{tag}.json"
     out_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
