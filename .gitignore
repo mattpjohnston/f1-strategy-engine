@@ -1,6 +1,7 @@
 # Never commit raw OpenF1/FOM JSON snapshots or generated outputs
 data/
 outputs/
+web/bundles/
 
 # Python / tooling
 .venv/
