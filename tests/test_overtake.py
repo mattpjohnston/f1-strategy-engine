@@ -1,4 +1,4 @@
-"""Workstream 3 tests: causal battle extraction, DRS-train detection, and overtake models."""
+"""Causal battle extraction, DRS-train detection, and overtaking model tests."""
 
 from __future__ import annotations
 

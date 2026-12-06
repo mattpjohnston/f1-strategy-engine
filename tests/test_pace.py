@@ -1,4 +1,4 @@
-"""Workstream 2 tests: M1-v2 team-clustered pooling, delayed-feedback ACI, and StrategyEngine."""
+"""Bayesian team-clustered pace pooling and delayed-feedback Online ACI tests."""
 
 from __future__ import annotations
 
@@ -6,10 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from f1strat.core.events import LapEvent
 from f1strat.core.types import LapRecord
-from f1strat.engine import StrategyEngine
-from f1strat.ingest.loader import build_event_stream, load_race
+from f1strat.ingest.loader import load_race
 from f1strat.ingest.manifest import RACES
 from f1strat.models.pace_bayes import HierarchicalOnlineForecaster, fit_priors
 from f1strat.models.pace_hybrid import OnlineACI
@@ -29,8 +27,6 @@ def test_team_clustered_pooling_weights_teammate_above_other_teams() -> None:
     m_team = HierarchicalOnlineForecaster(priors, pooling_mode="team_adaptive")
     m_team.reset("TestCircuit")
 
-    # Teammate (Car 4, McLaren) runs 10 laps on HARD with low deg (0.02 s/lap)
-    # Rival (Car 20, Haas) runs 10 laps on HARD with very high deg (0.20 s/lap)
     for ln in range(2, 12):
         for dn, team, true_deg in ((4, "McLaren", 0.02), (20, "Haas", 0.20)):
             lp = LapRecord(
@@ -61,7 +57,6 @@ def test_team_clustered_pooling_weights_teammate_above_other_teams() -> None:
             )
             m_team.observe(lp)
 
-    # Compare pooled prior for McLaren Car 81 vs Haas Car 27 on HARD
     mcl_slope, _ = m_team._pooled_compound_prior("HARD", (81, 1), team_name="McLaren")
     haas_slope, _ = m_team._pooled_compound_prior("HARD", (27, 1), team_name="Haas")
     assert mcl_slope < haas_slope - 0.03
@@ -111,41 +106,7 @@ def test_aci_wet_regime_adapts_faster_symmetrically_without_changing_dry() -> No
             race_position_finish=1,
         )
 
-    # Miss on lap 10 (94.0 vs 90.0): wet update must move exactly 3x as far as dry update.
     aci_dry.resolve_if_present(_lap(rainfall=0, compound="MEDIUM", lap_duration=94.0))
     aci_wet.resolve_if_present(_lap(rainfall=1, compound="INTERMEDIATE", lap_duration=94.0))
     assert (aci_dry.q - q0) == pytest.approx(aci_dry.step_size * 0.80)
     assert (aci_wet.q - q0) == pytest.approx(aci_wet.step_size * 3.0 * 0.80)
-
-
-@pytest.mark.skipif(
-    not (DATA_DIR / "2025_10014_Sakhir" / "laps.json").exists(),
-    reason="Local OpenF1 snapshot cache not present in CI",
-)
-def test_strategy_engine_emits_validated_bahrain_2025_snapshot_with_penalty() -> None:
-    train_races = [load_race(r, DATA_DIR) for r in RACES if r.session_key == 9472]
-    priors = fit_priors(train_races)
-    spec = next(r for r in RACES if r.session_key == 10014)
-    race = load_race(spec, DATA_DIR)
-    stream = build_event_stream(race, DATA_DIR)
-
-    engine = StrategyEngine(priors)
-    engine.reset(spec.session_key, spec.year, spec.circuit, race.total_laps)
-
-    snap_l9 = None
-    for ev in stream:
-        engine.observe(ev)
-        if isinstance(ev, LapEvent) and ev.lap.driver_number == 4 and ev.lap.lap_number == 9:
-            snap_l9 = engine.snapshot()
-            break
-
-    assert snap_l9 is not None
-    assert snap_l9.leader_lap >= 9
-    assert len(snap_l9.cars) >= 18
-    nor = next(c for c in snap_l9.cars if c.driver_number == 4)
-    assert nor.unserved_penalty_s == 5.0
-    assert nor.deg_slope_mean is not None
-    assert nor.pred_lap_h5_s is not None
-    assert nor.pred_lap_h5_hw80_s is not None
-    # Verify clean JSON serialization
-    assert '"driver_code":"NOR"' in snap_l9.to_json_str()

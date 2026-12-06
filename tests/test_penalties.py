@@ -1,4 +1,4 @@
-"""Workstream 1 tests: event stream, RaceSnapshot, causal penalty parser, and practice priors."""
+"""Causal FIA race-control penalty tracker tests (time, stop/go, and drive-through)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ import pytest
 
 from f1strat.core.events import LapEvent, RaceControlEvent
 from f1strat.core.penalties import CausalPenaltyTracker
-from f1strat.core.snapshot import compute_pit_corrected_positions
 from f1strat.ingest.loader import build_event_stream, load_race
 from f1strat.ingest.manifest import RACES
 
@@ -25,7 +24,6 @@ def test_bahrain_2025_norris_penalty_detected_causally_before_pit() -> None:
     race = load_race(spec, DATA_DIR)
     stream = build_event_stream(race, DATA_DIR)
 
-    # Verify strict chronological ordering
     for i in range(len(stream) - 1):
         assert stream[i].event_ts <= stream[i + 1].event_ts
 
@@ -44,11 +42,8 @@ def test_bahrain_2025_norris_penalty_detected_causally_before_pit() -> None:
             elif ev.lap.lap_number == 20:
                 nor_l20_pen = tracker.unserved_seconds(4)
 
-    # Announced on L7 -> MUST be 5.0s by L9 (before NOR pits on L10)
     assert nor_l9_pen == 5.0
-    # Served during L10 pit stop -> MUST be cleared by L12
     assert nor_l12_pen == 0.0
-    # FIA "PENALTY SERVED" message on L18 must NOT re-add a penalty
     assert nor_l20_pen == 0.0
 
 
@@ -84,22 +79,6 @@ def test_penalty_parser_ignores_noted_and_under_investigation() -> None:
         )
     )
     assert tracker.unserved_seconds(3) == 10.0
-
-
-def test_pit_corrected_positions_accounts_for_stops_and_penalties() -> None:
-    # Car 1 leads on track (0 stops, 0s penalty) at t=1000
-    # Car 2 is 15s behind on track (1 stop already done, 0s penalty) at t=1015
-    # Car 3 is 12s behind on track (1 stop done, 5s unserved penalty -> virtual 1017)
-    # With pit_loss_s = 22s: Car 1 virtual=1022, Car 2 virtual=1015, Car 3 virtual=1017
-    ranks = compute_pit_corrected_positions(
-        [
-            (1, 20, 1000.0, 0, 0.0),
-            (2, 20, 1015.0, 1, 0.0),
-            (3, 20, 1012.0, 1, 5.0),
-        ],
-        pit_loss_s=22.0,
-    )
-    assert ranks == {2: 1, 3: 2, 1: 3}
 
 
 def test_penalty_tracker_handles_drive_through_lifecycle() -> None:

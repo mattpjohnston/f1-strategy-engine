@@ -1,4 +1,4 @@
-"""Workstream 4 tests: causal SC/VSC hazard features, active-SC exclusion, and models."""
+"""Causal SC/VSC hazard feature extraction, active-SC exclusion, and model tests."""
 
 from __future__ import annotations
 

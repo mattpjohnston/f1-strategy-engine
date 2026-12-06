@@ -1,26 +1,28 @@
 # f1-strategy-engine
 
-Strictly causal Hybrid Physics + Probabilistic ML Formula 1 race strategy engine and counterfactual replay benchmark evaluated on whole unseen Grand Prix seasons (2024–2026, including the 2026 regulation shift).
+Strictly causal hybrid physics and probabilistic ML Formula 1 race strategy engine and counterfactual replay benchmark evaluated on whole unseen Grand Prix seasons (2023 to 2026, including the 2026 regulation shift).
 
-## Architecture
+## Package layout
 
-The core library (`f1strat`) is an I/O-agnostic, strictly causal event-stream engine (`RaceEvent -> StrategyEngine -> RaceSnapshot`) designed to power offline benchmarks, static case-study replay exports, and future live WebSocket/UI backends without rewriting any models:
+The `f1strat` library keeps a strictly acyclic, one-level domain package layout so the live event engine (`RaceEvent -> StrategyEngine -> RaceSnapshot`) stays I/O-agnostic and reusable across offline benchmarks, static replay bundles, and future live backends.
 
-- **Ingestion & Edge Validation:** [schemas.py](src/f1strat/schemas.py) (Pydantic v2 Rust-backed validation for OpenF1 JSON payloads; structurally drops future `lap_end`), [fetch.py](src/f1strat/fetch.py) (polite idempotent `httpx` fetcher for Race + FP2/FP1 sessions), [events.py](src/f1strat/events.py) (unified chronological `LapEvent | PitEvent | WeatherEvent | RaceControlEvent` stream).
-- **Physics + Bayesian Backbone:** [models.py](src/f1strat/models.py) (`B0_FuelPersistence`, `B1_LocalLinearTrend`, `M1` conjugate Bayesian state-space stint filter with team-clustered adaptive pooling & correlated multi-step covariance), [penalties.py](src/f1strat/penalties.py) (causal `race_control` unserved-penalty tracker), [practice_priors.py](src/f1strat/practice_priors.py) (like-for-like FP2/FP1 weekend compound-delta bridge).
-- **Probabilistic ML Modules:** [ml_pace.py](src/f1strat/ml_pace.py) (Hybrid Residual GBDT + Horizon-Scaled Delayed-Feedback Online Adaptive Conformal Inference), [ml_pit_policy.py](src/f1strat/ml_pit_policy.py) (Multi-Agent Relational Rival Pit-Trigger Hazard ML).
-- **Unified State & Replay:** [engine.py](src/f1strat/engine.py) (`StrategyEngine`), [snapshot.py](src/f1strat/snapshot.py) (strict Pydantic `RaceSnapshot` + pit-stop-corrected virtual positions), [undercut.py](src/f1strat/undercut.py), [replay.py](src/f1strat/replay.py).
+- `src/f1strat/engine.py` and `src/f1strat/metrics.py` hold the top-level `StrategyEngine` orchestrator and shared proper scoring rules and clustered bootstrap intervals.
+- `src/f1strat/core/` holds 100% I/O-agnostic contracts: `types.py` (domain records), `events.py` (`RaceEvent` union), `penalties.py` (causal time, stop/go, and drive-through penalty tracker), and `snapshot.py` (versioned Pydantic `RaceSnapshot` and pit-corrected virtual positions).
+- `src/f1strat/ingest/` holds external OpenF1 boundaries: `manifest.py` (split manifest and local cache discovery), `schemas.py` (Pydantic v2 JSON validators that drop future `lap_end`), `fetch.py` (polite idempotent `httpx` snapshot fetcher), `loader.py` (`load_race` and `build_event_stream`), and `practice.py` (causal FP2/FP1 weekend prior bridge).
+- `src/f1strat/models/` holds strictly causal physics and ML models: `pace_bayes.py` (`B0`, `B1`, team-clustered `M1-v2`), `pace_hybrid.py` (residual GBDT and delayed-feedback Online ACI), `pit_policy.py` (OOF-calibrated multi-agent pit-trigger hazard and dry next-compound policy), `overtake.py` (overtaking probability and blocked-lap traffic delay), and `sc_hazard.py` (dynamic SC/VSC hazard benchmark and regularized baseline).
+- `src/f1strat/sim/` holds counterfactual strategy tools: `undercut.py` (causal undercut extraction and 2-car baseline) and `replay.py` (causal pivot-lap pit-window sweep).
+- `src/f1strat/eval/` holds the unified offline benchmark CLI (`python -m f1strat.eval`).
 
-## Reproduce Locally
+## Reproduce locally
 
-Raw OpenF1 snapshots (`data/`) and generated reports (`outputs/`) are git-ignored and fetched locally on demand:
+Raw OpenF1 snapshots (`data/`) and generated reports (`outputs/`) are git-ignored and fetched locally on demand.
 
 ```bash
-# 1. Fetch & cache the 20-race manifest + matching FP2/FP1 practice sessions
-PYTHONPATH=src uv run python -m f1strat.fetch --with-practice
+# 1. Fetch and cache the 20-race manifest and matching FP2/FP1 practice sessions
+PYTHONPATH=src uv run python -m f1strat.ingest.fetch --with-practice
 
 # (Optional) Fetch the full 2023-2026 archive (~90 races, polite 30 req/min spacing)
-PYTHONPATH=src uv run python -m f1strat.fetch --all-seasons --with-practice
+PYTHONPATH=src uv run python -m f1strat.ingest.fetch --all-seasons --with-practice
 
 # 2. Run strict lint, format, strict type checks, and anti-leakage/edge-validation tests
 uv run ruff check .
@@ -28,7 +30,7 @@ uv run ruff format --check .
 uv run ty check
 uv run pytest -v
 
-# 3. Run zero-leakage benchmarks
-PYTHONPATH=src uv run python -m f1strat.evaluate
-PYTHONPATH=src uv run python -m f1strat.run_ml_spikes
+# 3. Run zero-leakage benchmarks (pass --all-cached to evaluate on all cached 2023-2026 races)
+PYTHONPATH=src uv run python -m f1strat.eval all
+PYTHONPATH=src uv run python -m f1strat.eval pit --all-cached
 ```

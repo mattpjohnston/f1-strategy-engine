@@ -1,4 +1,4 @@
-"""Workstream 4 (ML-2) tests: causal pit-hazard extraction, FIA rule, and edge contracts."""
+"""Causal pit-hazard extraction, FIA two-compound rule, OOF calibration, and edge contracts."""
 
 from __future__ import annotations
 
