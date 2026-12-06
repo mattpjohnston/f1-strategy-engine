@@ -1,8 +1,8 @@
 # Never commit raw OpenF1/FOM JSON snapshots or generated outputs
-data/
-outputs/
-web/bundles/
-web/public/bundles/
+/data/
+/outputs/
+/web/bundles/
+/web/public/bundles/
 
 # Web build artifacts
 web/node_modules/
