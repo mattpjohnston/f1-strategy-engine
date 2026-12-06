@@ -38,6 +38,7 @@ from f1strat.models.sc_hazard import (
 from f1strat.sim.sim20 import (
     JointStrategyOption,
     PitWindowRegretCurve,
+    SimInitialGrid,
     SimModelBundle,
     build_sim_grid_at_lap,
     sweep_joint_strategy_grid,
@@ -204,6 +205,7 @@ class CaseStudyAuditBundle(BaseModel):
     )
     regret_curve: PitWindowRegretCurve
     joint_strategy_options: list[JointStrategyOption] = Field(default_factory=list)
+    sim_grid: SimInitialGrid | None = None
     lap_timeline: list[LapTimelineFrame]
     key_events: list[KeyRaceEvent]
 
@@ -552,6 +554,7 @@ def export_case_study_bundle(
         scored_h5_summary=scored_summary,
         regret_curve=regret_curve,
         joint_strategy_options=joint_options,
+        sim_grid=grid,
         lap_timeline=timeline,
         key_events=key_events,
     )

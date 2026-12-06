@@ -14,6 +14,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "maturin>=1.8.0",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
     "ty>=1.2.0",

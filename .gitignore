@@ -3,10 +3,12 @@ data/
 outputs/
 web/bundles/
 
-# Python / tooling
+# Python / tooling / Rust targets
 .venv/
 __pycache__/
 *.pyc
 .pytest_cache/
 .ruff_cache/
 .DS_Store
+crates/*/target/
+crates/*/pkg/
