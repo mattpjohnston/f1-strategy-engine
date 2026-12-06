@@ -23,6 +23,7 @@ from f1strat.models.pit_policy import (
     PitPolicyBundle,
     PitPolicyFeatures,
     PitPolicyPrediction,
+    _apply_two_compound_rule,
     build_pit_hazard_dataset,
     evaluate_compound_choice_benchmark,
     evaluate_pit_trigger_benchmark,
@@ -645,3 +646,38 @@ def test_grouped_oof_calibration_fits_on_multi_race_rows_and_preserves_bounds() 
     batch_comp = bundle.predict_compound_proba_ml(x_comp)
     assert batch_comp[0].sum() == pytest.approx(1.0, abs=1e-9)
     assert batch_comp[0, 0] == pytest.approx(pred.next_compound_probs["SOFT"], abs=1e-9)
+
+
+def test_wet_race_two_compound_exemption_and_pit_record_compound_after() -> None:
+    """Wet compounds exempt cars from dry 2-compound zeroing and PitStopRecord wins over lap."""
+    raw = {"SOFT": 0.2, "MEDIUM": 0.5, "HARD": 0.3}
+    wet_exempt_feats = _sample_features(
+        comp_medium=1.0,
+        comp_soft=0.0,
+        comp_hard=0.0,
+        used_two_dry_compounds=0.0,
+        laps_remaining=10.0,
+        used_wet_compound_ever=1.0,
+    )
+    assert _apply_two_compound_rule(raw, wet_exempt_feats) == raw
+
+    race = _build_synthetic_race(session_key=8911, total_laps=18, pit_plan={4: (8, "HARD")})
+    # Simulate an out-lap labeled differently (e.g. incomplete stint) while PitStopRecord has SOFT.
+    patched_laps = [
+        replace(lp, compound="MEDIUM") if (lp.driver_number == 4 and lp.lap_number >= 9) else lp
+        for lp in race.laps
+    ]
+    patched_pits = [
+        replace(p, compound_after="SOFT") if p.driver_number == 4 else p for p in race.pits
+    ]
+    patched_race = RaceData(
+        spec=race.spec,
+        total_laps=race.total_laps,
+        laps=patched_laps,
+        pits=patched_pits,
+        neutralized=race.neutralized,
+    )
+    rows = build_pit_hazard_dataset([patched_race], _dummy_priors())
+    target_row = next(r for r in rows if r.driver_code == "DRV4" and r.lap_number == 7)
+    assert target_row.y_pits_next_lap == 1
+    assert target_row.next_compound == "SOFT"

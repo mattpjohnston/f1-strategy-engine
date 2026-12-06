@@ -2,17 +2,28 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
 
 import numpy as np
+import pytest
 
-from f1strat.core.types import LapRecord
+from f1strat.core.events import PitEvent, RaceControlEvent
+from f1strat.core.penalties import CausalPenaltyTracker
+from f1strat.core.snapshot import classify_track_status_event, compute_pit_corrected_positions
+from f1strat.core.types import LapRecord, RaceSpec
+from f1strat.engine import StrategyEngine
+from f1strat.ingest.loader import build_event_stream, load_race
+from f1strat.metrics import ScoredPoint, cluster_bootstrap_diff, ece_score, gaussian_crps
 from f1strat.models.pace_bayes import (
     FuelPersistenceForecaster,
     HierarchicalOnlineForecaster,
     OnlineLocalLinearForecaster,
     PriorParams,
 )
+from f1strat.models.pace_hybrid import CausalFeatureStream, OnlineACI
 
 
 def _dummy_priors() -> PriorParams:
@@ -81,47 +92,6 @@ def _synthetic_race_laps() -> list[LapRecord]:
             )
     laps.sort(key=lambda x: (x.finish_ts, x.driver_number))
     return laps
-
-
-def test_strict_causality_no_future_leakage() -> None:
-    """Mutating any laps after cutoff lap must yield bit-identical forecasts at cutoff."""
-    priors = _dummy_priors()
-    laps_orig = _synthetic_race_laps()
-    cutoff_lap = 10
-    cutoff_ts = max(lp.finish_ts for lp in laps_orig if lp.lap_number == cutoff_lap)
-
-    laps_mutated = [
-        replace(lp, lap_duration=lp.lap_duration + 12.34, track_temp=55.0)
-        if lp.finish_ts > cutoff_ts
-        else lp
-        for lp in laps_orig
-    ]
-
-    for cls in (
-        lambda: FuelPersistenceForecaster(priors),
-        lambda: OnlineLocalLinearForecaster(priors),
-        lambda: HierarchicalOnlineForecaster(priors, use_cross_car_pooling=False),
-        lambda: HierarchicalOnlineForecaster(priors, use_cross_car_pooling=True),
-    ):
-        m_orig = cls()
-        m_mut = cls()
-        m_orig.reset("TestCircuit")
-        m_mut.reset("TestCircuit")
-
-        for lp in laps_orig:
-            if lp.finish_ts <= cutoff_ts:
-                m_orig.observe(lp)
-        for lp in laps_mutated:
-            if lp.finish_ts <= cutoff_ts:
-                m_mut.observe(lp)
-
-        for h in (1, 3, 5, 10):
-            f1 = m_orig.predict(1, h)
-            f2 = m_mut.predict(1, h)
-            assert f1 is not None
-            assert f2 is not None
-            assert f1.mean == f2.mean
-            assert f1.std == f2.std
 
 
 def test_uncertainty_widens_with_horizon_and_accounts_for_correlation() -> None:
@@ -274,48 +244,342 @@ def test_red_flag_slow_lap_does_not_poison_causal_filter() -> None:
     assert abs(fc.mean - (96.0 - 0.06)) < 1e-6
 
 
-def test_ml_feature_stream_and_aci_are_strictly_causal() -> None:
-    """Mutating future laps after cutoff must not change ML features or ACI widths."""
-    from f1strat.models.pace_hybrid import CausalFeatureStream, OnlineACI
+def _write_synthetic_raw_race(
+    root: Path,
+    *,
+    mutate_future: bool,
+) -> tuple[RaceSpec, float]:
+    """Write raw OpenF1 JSON files into `root` with optional post-cutoff corruption."""
+    spec = RaceSpec(
+        session_key=9991,
+        year=2025,
+        circuit="TestCircuit",
+        date="2025-05-01",
+        split="holdout_2025",
+    )
+    rdir = root / "2025_9991_TestCircuit"
+    rdir.mkdir(parents=True, exist_ok=True)
+    t0 = 1_746_000_000.0
+
+    def iso(ts: float) -> str:
+        return datetime.fromtimestamp(ts, tz=UTC).isoformat()
+
+    (rdir / "drivers.json").write_text(
+        json.dumps(
+            [
+                {"driver_number": 1, "name_acronym": "VER", "team_name": "Red Bull"},
+                {"driver_number": 4, "name_acronym": "NOR", "team_name": "McLaren"},
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    laps_payload: list[dict[str, object]] = []
+    cutoff_ts = t0 + 10 * 90.0 + 91.0
+    for ln in range(1, 19):
+        for dn, offset in ((1, 0.0), (4, 1.4)):
+            st = t0 + (ln - 1) * 90.0 + offset
+            dur = 90.0 + 0.05 * ln + (22.0 if (ln == 12 and dn == 1) else 0.0)
+            if mutate_future and st + dur > cutoff_ts + 0.5:
+                dur += 35.0
+            laps_payload.append(
+                {
+                    "driver_number": dn,
+                    "lap_number": ln,
+                    "date_start": iso(st),
+                    "lap_duration": dur,
+                    "is_pit_out_lap": (ln == 13 and dn == 1),
+                }
+            )
+    (rdir / "laps.json").write_text(json.dumps(laps_payload), encoding="utf-8")
+
+    stints_payload: list[dict[str, object]] = [
+        {
+            "driver_number": 1,
+            "stint_number": 1,
+            "lap_start": 1,
+            "compound": "MEDIUM",
+            "tyre_age_at_start": 0,
+        },
+        {
+            "driver_number": 4,
+            "stint_number": 1,
+            "lap_start": 1,
+            "compound": "MEDIUM",
+            "tyre_age_at_start": 0,
+        },
+        {
+            "driver_number": 1,
+            "stint_number": 2,
+            "lap_start": 12,
+            "compound": "SOFT" if mutate_future else "HARD",
+            "tyre_age_at_start": 0,
+        },
+    ]
+    (rdir / "stints.json").write_text(json.dumps(stints_payload), encoding="utf-8")
+
+    # Future pit stop at L12 (> cutoff_ts at L10), plus Case-1 stint start at pit_lap=12
+    pit_ts = t0 + 12 * 90.0 + 21.0
+    (rdir / "pit.json").write_text(
+        json.dumps(
+            [
+                {
+                    "driver_number": 1,
+                    "lap_number": 12,
+                    "date": iso(pit_ts),
+                    "lane_duration": 22.0,
+                    "pit_duration": 2.4,
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    rc_payload: list[dict[str, object]] = [
+        {"date": iso(t0 - 10.0), "flag": "GREEN", "message": "GREEN LIGHT - PIT EXIT OPEN"},
+    ]
+    if mutate_future:
+        rc_payload.append(
+            {"date": iso(cutoff_ts + 50.0), "flag": "", "message": "SAFETY CAR DEPLOYED"}
+        )
+        rc_payload.append(
+            {"date": iso(t0 + 18 * 90.0), "flag": "CHEQUERED", "message": "CHEQUERED FLAG"}
+        )
+    (rdir / "race_control.json").write_text(json.dumps(rc_payload), encoding="utf-8")
+
+    weather_payload = [
+        {
+            "date": iso(t0 - 5.0),
+            "track_temperature": 32.0,
+            "air_temperature": 22.0,
+            "rainfall": 0,
+        },
+    ]
+    if mutate_future:
+        weather_payload.append(
+            {
+                "date": iso(cutoff_ts + 10.0),
+                "track_temperature": 58.0,
+                "air_temperature": 30.0,
+                "rainfall": 1,
+            }
+        )
+    (rdir / "weather.json").write_text(json.dumps(weather_payload), encoding="utf-8")
+    return spec, cutoff_ts
+
+
+def test_load_race_and_engine_strictly_causal_on_raw_json(tmp_path: Path) -> None:
+    """Mutating future OpenF1 JSON after cutoff must keep records and forecasts identical."""
+    orig_dir = tmp_path / "orig"
+    mut_dir = tmp_path / "mut"
+    spec_o, cutoff_ts = _write_synthetic_raw_race(orig_dir, mutate_future=False)
+    spec_m, _ = _write_synthetic_raw_race(mut_dir, mutate_future=True)
+
+    race_o = load_race(spec_o, orig_dir)
+    race_m = load_race(spec_m, mut_dir)
+
+    laps_o = [lp for lp in race_o.laps if lp.finish_ts <= cutoff_ts]
+    laps_m = [lp for lp in race_m.laps if lp.finish_ts <= cutoff_ts]
+    assert laps_o == laps_m
 
     priors = _dummy_priors()
-    laps_orig = _synthetic_race_laps()
-    cutoff_lap = 10
-    cutoff_ts = max(lp.finish_ts for lp in laps_orig if lp.lap_number == cutoff_lap)
-    laps_mut = [
-        replace(lp, lap_duration=lp.lap_duration + 9.9, track_temp=60.0)
-        if lp.finish_ts > cutoff_ts
-        else lp
-        for lp in laps_orig
+    eng_o = StrategyEngine(priors)
+    eng_m = StrategyEngine(priors)
+    eng_o.reset(spec_o.session_key, spec_o.year, spec_o.circuit, 18)
+    eng_m.reset(spec_m.session_key, spec_m.year, spec_m.circuit, 18)
+
+    for ev in build_event_stream(race_o, orig_dir):
+        if ev.event_ts <= cutoff_ts:
+            eng_o.observe(ev)
+    for ev in build_event_stream(race_m, mut_dir):
+        if ev.event_ts <= cutoff_ts:
+            eng_m.observe(ev)
+
+    assert eng_o.snapshot().model_dump() == eng_m.snapshot().model_dump()
+
+    # Also verify all four pace models, CausalFeatureStream, and OnlineACI directly via load_race().
+    for factory in (
+        lambda: FuelPersistenceForecaster(priors),
+        lambda: OnlineLocalLinearForecaster(priors),
+        lambda: HierarchicalOnlineForecaster(priors, pooling_mode="none"),
+        lambda: HierarchicalOnlineForecaster(priors, pooling_mode="team_adaptive"),
+    ):
+        mo, mm = factory(), factory()
+        mo.reset(spec_o.circuit)
+        mm.reset(spec_m.circuit)
+        for lp in laps_o:
+            mo.observe(lp)
+        for lp in laps_m:
+            mm.observe(lp)
+        for h in (1, 3, 5, 10):
+            fo, fm = mo.predict(1, h), mm.predict(1, h)
+            assert fo == fm
+
+    so, sm = CausalFeatureStream(priors), CausalFeatureStream(priors)
+    so.reset(spec_o.circuit, 18)
+    sm.reset(spec_m.circuit, 18)
+    ao, am = OnlineACI(alpha=0.20), OnlineACI(alpha=0.20)
+    for lp in laps_o:
+        ao.resolve_if_present(lp)
+        so.observe(lp)
+    for lp in laps_m:
+        am.resolve_if_present(lp)
+        sm.observe(lp)
+    bo = so.build_features(laps_o[-1], 5)
+    bm = sm.build_features(laps_m[-1], 5)
+    assert bo is not None
+    assert bm is not None
+    np.testing.assert_array_equal(bo[0], bm[0])
+    assert ao.q == am.q
+
+
+def test_chequered_and_infringement_flags_and_pit_exit_semantics(tmp_path: Path) -> None:
+    """CHEQUERED/infringement never trigger RED and Case-1 pit-in keeps old stint."""
+    assert classify_track_status_event("CHEQUERED FLAG", flag="CHEQUERED", current="GREEN") is None
+    assert (
+        classify_track_status_event(
+            "INCIDENT INVOLVING CAR 6 (HAD) NOTED - RED FLAG INFRINGEMENT",
+            flag="",
+            current="GREEN",
+        )
+        is None
+    )
+    assert (
+        classify_track_status_event("RED FLAG - RACE SUSPENDED", flag="", current="GREEN") == "RED"
+    )
+    assert classify_track_status_event("RACE WILL RESUME AT 15:33", flag="", current="RED") is None
+    assert classify_track_status_event("TRACK CLEAR", flag="CLEAR", current="RED") is None
+    assert classify_track_status_event("SESSION STARTED", flag="", current="RED") == "GREEN"
+
+    spec, _ = _write_synthetic_raw_race(tmp_path, mutate_future=True)
+    race = load_race(spec, tmp_path)
+    # Only the genuine SC (plus CHEQUERED FLAG does NOT open a RED interval)
+    assert all(iv.kind != "RED" for iv in race.neutralized)
+    # Pit-in lap (L12) on Case-1 stint stays on stint 1 MEDIUM and is NOT pit-out
+    l12 = next(lp for lp in race.laps if lp.driver_number == 1 and lp.lap_number == 12)
+    l13 = next(lp for lp in race.laps if lp.driver_number == 1 and lp.lap_number == 13)
+    assert l12.is_pit_in
+    assert not l12.is_pit_out
+    assert l12.stint_number == 1
+    assert l12.compound == "MEDIUM"
+    assert l13.is_pit_out
+    assert not l13.is_pit_in
+    assert l13.stint_number == 2
+    assert l13.compound == "SOFT"
+    assert all(not (lp.is_pit_in and lp.is_pit_out) for lp in race.laps)
+
+    stream = build_event_stream(race, tmp_path)
+    pit_ev = next(ev for ev in stream if isinstance(ev, PitEvent))
+    assert pit_ev.event_ts == pit_ev.pit.pit_ts
+
+
+def test_stop_and_go_penalty_and_drive_through_tyre_stop_protection() -> None:
+    tracker = CausalPenaltyTracker()
+    tracker.observe(
+        RaceControlEvent(
+            event_ts=100.0,
+            lap_number=3,
+            category="Other",
+            flag="",
+            message="FIA STEWARDS: 10 SECOND STOP-AND-GO PENALTY FOR CAR 43 (COL)",
+        )
+    )
+    assert tracker.unserved_seconds(43) == 10.0
+
+    tracker.observe(
+        RaceControlEvent(
+            event_ts=120.0,
+            lap_number=4,
+            category="Other",
+            flag="",
+            message="FIA STEWARDS: DRIVE THROUGH PENALTY FOR CAR 10 (GAS)",
+        )
+    )
+    assert tracker.has_unserved_drive_through(10)
+
+    # A normal tyre-change pit stop must NOT clear a DRIVE_THROUGH penalty
+    from f1strat.core.types import PitStopRecord
+
+    tracker.observe(
+        PitEvent(
+            event_ts=200.0,
+            pit=PitStopRecord(
+                session_key=1,
+                year=2025,
+                circuit="TestCircuit",
+                driver_number=10,
+                driver_code="GAS",
+                lap_number=8,
+                pit_ts=200.0,
+                lane_duration=22.0,
+                stop_duration=2.5,
+                is_neutralized=False,
+                compound_before="MEDIUM",
+                compound_after="HARD",
+                tyre_age_before=8,
+            ),
+        )
+    )
+    assert tracker.has_unserved_drive_through(10)
+
+
+def test_metrics_edge_cases_and_race_clustered_bootstrap() -> None:
+    crps_zero = gaussian_crps(np.array([10.0]), np.array([7.5]), np.array([0.0]))
+    assert abs(float(crps_zero[0]) - 2.5) < 1e-4
+
+    ece = ece_score(np.array([0.0, 1.0, 0.0, 1.0]), np.array([0.1, 0.9, 0.1, 0.9]), n_bins=10)
+    assert abs(ece - 0.1) < 1e-9
+
+    with pytest.raises(ValueError, match="Unsupported bootstrap metric"):
+        cluster_bootstrap_diff([], [], metric="invalid")
+
+    pts_a = [
+        ScoredPoint(
+            "2025_A",
+            "A",
+            2025,
+            "holdout_2025",
+            "D1",
+            "MEDIUM",
+            i,
+            f"A_{i}",
+            5,
+            90.0,
+            90.2,
+            0.5,
+            False,
+            True,
+        )
+        for i in range(1, 5)
+    ] + [
+        ScoredPoint(
+            "2025_B",
+            "B",
+            2025,
+            "holdout_2025",
+            "D1",
+            "MEDIUM",
+            i,
+            f"B_{i}",
+            5,
+            90.0,
+            90.4,
+            0.5,
+            False,
+            True,
+        )
+        for i in range(1, 5)
     ]
+    pts_b = [replace(p, pred_mean=90.8) for p in pts_a]
+    boot_race = cluster_bootstrap_diff(pts_a, pts_b, metric="mae")
+    assert boot_race["n_clusters"] == 2.0
+    assert boot_race["n_paired"] == 8.0
 
-    s1, s2 = CausalFeatureStream(priors), CausalFeatureStream(priors)
-    s1.reset("TestCircuit", 50)
-    s2.reset("TestCircuit", 50)
-    aci1, aci2 = OnlineACI(alpha=0.20), OnlineACI(alpha=0.20)
-
-    target_orig = None
-    target_mut = None
-    for lp in laps_orig:
-        if lp.finish_ts <= cutoff_ts:
-            aci1.resolve_if_present(lp)
-            s1.observe(lp)
-            if lp.driver_number == 1 and lp.lap_number == cutoff_lap:
-                target_orig = lp
-    for lp in laps_mut:
-        if lp.finish_ts <= cutoff_ts:
-            aci2.resolve_if_present(lp)
-            s2.observe(lp)
-            if lp.driver_number == 1 and lp.lap_number == cutoff_lap:
-                target_mut = lp
-
-    assert target_orig is not None
-    assert target_mut is not None
-    b1 = s1.build_features(target_orig, 5)
-    b2 = s2.build_features(target_mut, 5)
-    assert b1 is not None
-    assert b2 is not None
-    np.testing.assert_array_equal(b1[0], b2[0])
-    assert b1[1] == b2[1]
-    assert b1[2] == b2[2]
-    assert aci1.q == aci2.q
+    # Straddling lap boundary in compute_pit_corrected_positions:
+    # Driver 2 (stops=1) finished L19 at 912s (~1002s at L20) vs Driver 1 (stops=0) at 1000s (+22s).
+    ranks = compute_pit_corrected_positions(
+        [(1, 20, 1000.0, 0, 0.0), (2, 19, 912.0, 1, 0.0)],
+        pit_loss_s=22.0,
+        ref_lap_s=90.0,
+    )
+    assert ranks == {2: 1, 1: 2}

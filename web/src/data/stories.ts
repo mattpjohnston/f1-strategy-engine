@@ -35,7 +35,7 @@ export const RACE_STORIES: Record<string, RaceStory> = {
     brief:
       "Oscar Piastri leads Bahrain cleanly on aging Soft tyres, while teammate Lando Norris has just served an expensive early pit stop after a +5s false-start penalty. The pit wall has to decide: box now into midfield traffic, or run longer before pitting?",
     verdict:
-      "Our strictly causal Kalman filter caught Norris's L10 stop and penalty clearance before his out-lap finished, tracked real traffic delays in midfield battles, and stayed within 0.37 s average error 5 laps ahead (97% of clean laps inside the 80% confidence band).",
+      "Our strictly causal Kalman filter caught Norris's L10 stop and penalty clearance before his out-lap finished, tracked real traffic delays in midfield battles, and stayed within 0.380 s average error 5 laps ahead (97.1% of clean laps inside the 80% confidence band; Sim20 best L14 at 22.52 E[pts]).",
     steps: [
       {
         title: "1. The setup (L11)",
@@ -64,7 +64,7 @@ export const RACE_STORIES: Record<string, RaceStory> = {
     brief:
       "Silverstone is drying out after early rain. Norris sits P2 on the road right behind Piastri, who carries an unserved +10s penalty, making Norris the virtual race leader. Box onto slicks one lap too early and you slide on damp asphalt; box too late and slick runners fly past.",
     verdict:
-      "By anchoring wet-to-dry crossover pace from prior rainy seasons instead of resetting tyre age blindly, the simulator formed an inverted-U curve peaking on Lap 44, the exact lap McLaren boxed Norris to win.",
+      "By anchoring wet-to-dry crossover pace from prior rainy seasons instead of resetting tyre age blindly, the simulator held 1.059 s H+5 MAE and 68.4% 80% coverage across drying intermediates, projecting peak E[pts]=24.81 inside the late L41-L44 slick window where Norris pitted to win.",
     steps: [
       {
         title: "1. Rain and early stops (L18)",
@@ -78,7 +78,7 @@ export const RACE_STORIES: Record<string, RaceStory> = {
         lap: 39,
         camMode: "chase",
         summary:
-          "Look at Pit-corrected rank: Piastri (#81) holds P1 on road, but with +10s penalty Norris (#4) leads virtually. Our simulator calls L44 optimal (~21.7 E[pts]).",
+          "Look at Pit-corrected rank: Piastri (#81) holds P1 on road, but with +10s penalty Norris (#4) leads virtually. The simulator evaluates the L39-L44 crossover window near ~24.8 E[pts].",
       },
       {
         title: "3. Slick switch execution (L44)",
@@ -93,7 +93,7 @@ export const RACE_STORIES: Record<string, RaceStory> = {
     brief:
       "Brand-new 2026 regulation car on a brand-new street circuit in Madrid (Madring) with zero prior race history. The engine starts strictly from Friday practice priors and adapts online as Kimi Antonelli charges toward victory.",
     verdict:
-      "Without historical 2023-2024 Madring laps and under new 2026 aero/power rules, online residual GBDT + ACI adapted cleanly to 0.59 s MAE and 86% coverage across 43 clean scored laps.",
+      "Without historical 2023-2024 Madring laps and under new 2026 aero/power rules, online residual GBDT + ACI adapted cleanly to 0.635 s H+5 MAE and 86.4% coverage across clean scored laps.",
     steps: [
       {
         title: "1. Cold start on unseen tarmac (L5)",
@@ -122,7 +122,7 @@ export const RACE_STORIES: Record<string, RaceStory> = {
     brief:
       "At 2,285m thin air in Mexico City, Ferrari and Red Bull split compounds before two late Safety Cars turn the race into a 0.77s sprint through Foro Sol Stadium.",
     verdict:
-      "Verstappen's scored 5-lap pace forecasts nailed high-altitude lap times to 0.18 s MAE with 100% of clean laps inside the 80% ACI band.",
+      "Verstappen's scored 5-lap pace forecasts nailed high-altitude lap times to 0.192 s MAE with 100% of clean laps inside the asymmetric 80% ACI band.",
     steps: [
       {
         title: "1. Decision window before Stop 1 (L24)",
@@ -183,7 +183,7 @@ export const GLOSSARY: GlossaryEntry[] = [
   {
     id: "gloss-sc-rejected",
     term: "Why ML-4 was rejected",
-    body: "On unseen 2025/2026 races, a complex GBDT scored worse LogLoss (0.278 vs 0.261) on random Safety Car incidents than our regularized prior, so the gate rejected it.",
+    body: "On unseen 2025/2026 races, a complex GBDT scored worse LogLoss (0.303 vs 0.268 in 2025; 0.235 vs 0.203 in 2026) on random Safety Car incidents than our regularized prior, so the gate rejected it.",
   },
 ];
 
@@ -212,11 +212,11 @@ export const LEARN_CHAPTERS: LearnChapter[] = [
     f1Moment:
       "In 2025 Bahrain, Piastri runs in clean air while Norris runs in midfield dirty air. Without wake filtering, the model would mistake traffic turbulence for fast rubber wear and pit Norris early.",
     simpleMath:
-      "clean_lap(t) = base_alpha + wear_slope * tyre_age - fuel_burn * lap_t + dirty_air(gap) + noise. ML-1 learns residual corrections on top, and Online ACI scales the 80% uncertainty width after every realized lap error.",
+      "clean_lap(t) = base_alpha + wear_slope * tyre_age - fuel_burn * lap_t + dirty_air(gap) + noise. ML-1 learns residual corrections on top, and asymmetric (q_lo, q_hi) Online ACI adapts lower and upper 80% bounds after every realized lap error.",
     naiveFailure:
       "Pure black-box trees fail on brand-new circuits like Madring 2026 because trees cannot extrapolate to unseen circuit lap durations (90s vs 78s tracks). Hybrid Bayes + ML residual adapts immediately.",
     proof86:
-      "Across 24 unseen 2025 and 22 unseen 2026 races, Hybrid ML-1 cut H=+5 CRPS error vs M1 by -0.064 (2025) and -0.104 (2026), reaching 86.9% and 82.8% empirical 80% coverage.",
+      "Across 24 unseen 2025 and 22 unseen 2026 races, Hybrid ML-1 cut H=+5 CRPS error vs M1-v2 by -0.032 (2025) and -0.027 (2026), reaching 87.3% and 81.0% empirical 80% coverage.",
   },
   {
     id: "ch3-rivals",
@@ -231,7 +231,7 @@ export const LEARN_CHAPTERS: LearnChapter[] = [
     naiveFailure:
       "Overconfident pit probabilities cause Monte Carlo simulators to hallucinate early undercut stamps across the whole midfield.",
     proof86:
-      "OOF Platt calibration improved PM2 calibration ratio from 1.248x -> 1.100x (2025) and 1.156x -> 1.015x (2026), beating single-car baselines cleanly.",
+      "OOF Platt calibration held PM2 out-of-sample ECE to 0.0043 (2025, 4.35x base PR-AUC) and 0.0030 (2026, 3.37x base PR-AUC), beating single-car baselines cleanly.",
   },
   {
     id: "ch4-negative",
@@ -240,7 +240,7 @@ export const LEARN_CHAPTERS: LearnChapter[] = [
     intuition:
       "Safety Cars come from sudden crashes, debris, or mechanical failures. We engineered 10 domain features (wall proximity, pack compression, rain, lap-1 bunching) to predict SC deployment over the next 5 laps.",
     f1Moment:
-      "On unseen 2025 and 2026 holdouts, the GBDT scored WORSE LogLoss (0.2783 vs 0.2605 in 2025; +0.0067 worse Brier in 2026) than a simple regularized 3-feature logistic prior (SCB1).",
+      "On unseen 2025 and 2026 holdouts, the GBDT scored WORSE LogLoss (0.3029 vs 0.2677 in 2025; 0.2349 vs 0.2030 in 2026) than a simple regularized 3-feature logistic prior (SCB1).",
     simpleMath:
       "When cross-race incident variance outweighs weak pre-crash predictors, high-capacity trees memorize 40 training races and worsen out-of-sample probability scoring.",
     naiveFailure:
@@ -257,10 +257,10 @@ export const LEARN_CHAPTERS: LearnChapter[] = [
     f1Moment:
       "The blue dashed epistemic wall separates observed ex-ante forecasts from counterfactual simulations that can never be checked directly against history, paired with a 5-way sensitivity sweep and joint 1-stop vs 2-stop rankings.",
     simpleMath:
-      "Var(Points(L14) - Points(L12)) drops by 3x-5x under Common Random Numbers, isolating true strategic edge at ~60 ms per 1,000 coupled 20-car rollouts in Rust.",
+      "Var(Points(L14) - Points(L12)) drops by 3x-5x under Common Random Numbers, isolating true strategic edge at 62.4 ms per 1,000 coupled 20-car rollouts in Rust PyO3.",
     naiveFailure:
       "Mixing scored forecasts alongside simulated curves tricks readers into confusing hindsight truth with counterfactual assumptions.",
     proof86:
-      "Across 314 real unseen undercut battles in 46 races, coupled Sim20 (UM2) achieved 0.1819 combined Brier (beating UB0 0.1904 and single-car UM1 0.1867), hitting 79.1% accuracy in 2026.",
+      "Across 315 unseen undercut battles in 46 races, calibrated causal physics (UM1_Cal) beat logistic pre-gap baselines on wet/mixed races (-0.119 LL in 2025, -0.056 in 2026), while 20-car Sim20 explores traffic and 2-stop alternatives (reported honestly as conditional where short dry windows favor UM1_Cal).",
   },
 ];

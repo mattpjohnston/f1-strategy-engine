@@ -36,15 +36,15 @@ const styles = stylex.create({
   wrapper: {
     position: "relative",
     width: "100%",
-    height: "390px",
-    borderRadius: "10px",
+    height: "500px",
+    borderRadius: "4px",
     overflow: "hidden",
     borderWidth: "1px",
     borderStyle: "solid",
     borderColor: tokens.borderSubtle,
-    backgroundColor: "#06080d",
+    backgroundColor: "#050608",
     "@media (max-width: 720px)": {
-      height: "290px",
+      height: "310px",
     },
   },
   canvas: {

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.stats import norm
 from sklearn.ensemble import HistGradientBoostingRegressor
+from sklearn.model_selection import GroupKFold
 from threadpoolctl import threadpool_limits
 
 from f1strat.core.types import LapRecord, RaceData
@@ -112,13 +113,14 @@ class CausalFeatureStream:
         if tr.lap_durs_by_num is None:
             tr.lap_durs_by_num = {}
 
-        # Only update clean-lap trackers on physically valid green-flag laps (strictly causal)
+        # Guard against spin/lockup outliers corrupting baseline sector times or field residuals.
         is_causal_valid = (
-            lp.lap_number > 1
+            lp.is_clean
+            and lp.lap_number > 1
             and not lp.is_pit_in
             and not lp.is_pit_out
             and not lp.is_neutralized
-            and 55.0 <= lp.lap_duration <= 135.0
+            and 45.0 <= lp.lap_duration <= 165.0
         )
         if not is_causal_valid:
             return
@@ -235,10 +237,10 @@ class CausalFeatureStream:
 
 
 class OnlineACI:
-    """Strictly causal Horizon-Scaled Delayed-Feedback Adaptive Conformal Inference.
+    """Asymmetric Horizon-Scaled Delayed-Feedback Adaptive Conformal Inference.
 
-    Scales step size inversely with forecast horizon H (`base_step / H`) so delayed
-    multi-lap feedback waves at H=5..10 do not oscillate or inflate interval widths.
+    Tracks separate lower and upper conformal multipliers (`q_lo`, `q_hi`) keyed by
+    `(driver_number, stint_number, target_lap)` so cross-stint pit stops never corrupt updates.
     """
 
     def __init__(
@@ -252,8 +254,31 @@ class OnlineACI:
         self.horizon = max(horizon, 1)
         self.step_size = step_size / float(self.horizon)
         self.wet_step_mult = max(wet_step_mult, 1.0)
-        self.q = float(norm.ppf(1.0 - alpha / 2.0))
-        self._pending: dict[tuple[int, int], tuple[float, float, float]] = {}
+        init_q = float(norm.ppf(1.0 - alpha / 2.0))
+        self.q_lo = init_q
+        self.q_hi = init_q
+        self._pending: dict[tuple[int, int, int], tuple[float, float, float]] = {}
+
+    @property
+    def q(self) -> float:
+        return 0.5 * (self.q_lo + self.q_hi)
+
+    def register_bounds(
+        self,
+        driver_number: int,
+        target_lap: int,
+        pred_mean: float,
+        pred_std: float,
+        stint_number: int = 1,
+    ) -> tuple[float, float]:
+        stale = [k for k in self._pending if k[0] == driver_number and k[1] < stint_number]
+        for k in stale:
+            del self._pending[k]
+        scale = max(pred_std, 1e-4)
+        lo_hw = self.q_lo * scale
+        hi_hw = self.q_hi * scale
+        self._pending[(driver_number, stint_number, target_lap)] = (pred_mean, lo_hw, hi_hw)
+        return lo_hw, hi_hw
 
     def register(
         self,
@@ -261,46 +286,71 @@ class OnlineACI:
         target_lap: int,
         pred_mean: float,
         pred_std: float,
+        stint_number: int = 1,
     ) -> float:
-        half_width = self.q * max(pred_std, 1e-4)
-        self._pending[(driver_number, target_lap)] = (pred_mean, pred_std, half_width)
-        return half_width
+        lo_hw, hi_hw = self.register_bounds(
+            driver_number, target_lap, pred_mean, pred_std, stint_number=stint_number
+        )
+        return 0.5 * (lo_hw + hi_hw)
 
     def resolve_if_present(self, lp: LapRecord) -> None:
-        """Update conformal multiplier strictly AFTER target lap lp has actually finished."""
-        key = (lp.driver_number, lp.lap_number)
+        """Update asymmetric conformal multipliers strictly AFTER same-stint lp finishes."""
+        stale = [
+            k
+            for k in self._pending
+            if k[0] == lp.driver_number
+            and (k[1] < lp.stint_number or (k[1] == lp.stint_number and k[2] < lp.lap_number))
+        ]
+        for k in stale:
+            del self._pending[k]
+
+        key = (lp.driver_number, lp.stint_number, lp.lap_number)
         item = self._pending.pop(key, None)
-        if item is None:
+        if item is None or not lp.is_clean:
             return
-        if not lp.is_clean:
-            return
-        pred_mean, _, issued_hw = item
-        miss = 1.0 if abs(lp.lap_duration - pred_mean) > issued_hw else 0.0
-        # Symmetric wet-regime step boost speeds up rain-transition adaptation while keeping
-        # stationary coverage at exact 1 - alpha and leaving dry races untouched.
+        pred_mean, lo_hw, hi_hw = item
+        miss_lo = 1.0 if lp.lap_duration < pred_mean - lo_hw else 0.0
+        miss_hi = 1.0 if lp.lap_duration > pred_mean + hi_hw else 0.0
         is_wet = lp.rainfall > 0 or lp.compound in ("INTERMEDIATE", "WET")
         eff_step = self.step_size * self.wet_step_mult if is_wet else self.step_size
         q_max = 3.5 if is_wet else 2.8
-        self.q = float(np.clip(self.q + eff_step * (miss - self.alpha), 0.65, q_max))
+        tail_alpha = self.alpha / 2.0
+        self.q_lo = float(np.clip(self.q_lo + eff_step * (miss_lo - tail_alpha), 0.55, q_max))
+        self.q_hi = float(np.clip(self.q_hi + eff_step * (miss_hi - tail_alpha), 0.55, q_max))
 
 
 @dataclass
 class HybridPaceBundle:
     models: dict[int, HistGradientBoostingRegressor]
+    oof_residual_std: dict[int, float] = field(default_factory=dict)
+
+
+def _make_hybrid_regressor(seed: int) -> HistGradientBoostingRegressor:
+    return HistGradientBoostingRegressor(
+        loss="squared_error",
+        max_depth=4,
+        min_samples_leaf=40,
+        learning_rate=0.04,
+        max_iter=120,
+        l2_regularization=4.0,
+        random_state=seed,
+    )
 
 
 def fit_hybrid_residual_models(
     train_races: list[RaceData],
     priors: PriorParams,
 ) -> HybridPaceBundle:
-    """Fit regularized residual GBDT per horizon strictly on training races."""
+    """Fit regularized residual GBDT per horizon + race-grouped OOF residual scales."""
     x_by_h: dict[int, list[np.ndarray]] = {h: [] for h in HORIZONS}
     y_by_h: dict[int, list[float]] = {h: [] for h in HORIZONS}
+    g_by_h: dict[int, list[str]] = {h: [] for h in HORIZONS}
 
     for race in train_races:
         stream = CausalFeatureStream(priors)
         stream.reset(race.circuit, race.total_laps)
         by_dl = {(lp.driver_number, lp.lap_number): lp for lp in race.laps}
+        race_label = f"{race.spec.year}_{race.spec.circuit}"
 
         for lp in race.laps:
             stream.observe(lp)
@@ -310,6 +360,13 @@ def fit_hybrid_residual_models(
                 fut = by_dl.get((lp.driver_number, lp.lap_number + h))
                 if fut is None or not fut.is_clean or fut.stint_number != lp.stint_number:
                     continue
+                has_mid_neut = any(
+                    (mid := by_dl.get((lp.driver_number, lp.lap_number + k))) is not None
+                    and mid.is_neutralized
+                    for k in range(1, h + 1)
+                )
+                if has_mid_neut:
+                    continue
                 built = stream.build_features(lp, h)
                 if built is None:
                     continue
@@ -317,24 +374,34 @@ def fit_hybrid_residual_models(
                 resid = float(np.clip(fut.lap_duration - m1_mean, -4.5, 4.5))
                 x_by_h[h].append(vec)
                 y_by_h[h].append(resid)
+                g_by_h[h].append(race_label)
 
     models: dict[int, HistGradientBoostingRegressor] = {}
+    oof_residual_std: dict[int, float] = {}
     for h in HORIZONS:
         x_arr = np.vstack(x_by_h[h])
         y_arr = np.asarray(y_by_h[h], dtype=float)
-        reg = HistGradientBoostingRegressor(
-            loss="squared_error",
-            max_depth=4,
-            min_samples_leaf=40,
-            learning_rate=0.04,
-            max_iter=120,
-            l2_regularization=4.0,
-            random_state=42 + h,
-        )
+        groups = np.asarray(g_by_h[h])
+        uniq_groups = np.unique(groups)
+
+        if len(uniq_groups) >= 2 and len(y_arr) >= 40:
+            n_splits = min(5, len(uniq_groups))
+            gkf = GroupKFold(n_splits=n_splits)
+            oof_errs: list[float] = []
+            for tr_idx, va_idx in gkf.split(x_arr, y_arr, groups):
+                cv_reg = _make_hybrid_regressor(42 + h)
+                cv_reg.fit(x_arr[tr_idx], y_arr[tr_idx])
+                preds_va = cv_reg.predict(x_arr[va_idx])
+                oof_errs.extend((y_arr[va_idx] - preds_va).tolist())
+            oof_residual_std[h] = float(np.clip(np.std(oof_errs), 0.25, 2.5))
+        else:
+            oof_residual_std[h] = float(np.clip(np.std(y_arr), 0.25, 2.5)) if len(y_arr) else 0.6
+
+        reg = _make_hybrid_regressor(42 + h)
         reg.fit(x_arr, y_arr)
         models[h] = reg
 
-    return HybridPaceBundle(models=models)
+    return HybridPaceBundle(models=models, oof_residual_std=oof_residual_std)
 
 
 @dataclass
@@ -344,6 +411,8 @@ class ACISummary:
     mean_hw80: float
     mean_hw90: float
     n: int
+    winkler80: float = 0.0
+    censored_pre_pit_rate: float = 0.0
 
 
 def evaluate_hybrid_pace(
@@ -355,7 +424,7 @@ def evaluate_hybrid_pace(
     dict[int, ACISummary],
     dict[str, dict[int, ACISummary]],
 ]:
-    """Compare M1_HierarchicalPool vs Hybrid_ML (Gaussian & Online ACI) strictly causally."""
+    """Compare M1 vs Hybrid_ML (OOF Residual Std & Asymmetric Online ACI) strictly causally."""
     m1_pts: list[ScoredPoint] = []
     hyb_pts: list[ScoredPoint] = []
     hyb_aci_pts: list[ScoredPoint] = []
@@ -364,8 +433,11 @@ def evaluate_hybrid_pace(
     aci_hits90: dict[int, list[float]] = {h: [] for h in HORIZONS}
     aci_hw80: dict[int, list[float]] = {h: [] for h in HORIZONS}
     aci_hw90: dict[int, list[float]] = {h: [] for h in HORIZONS}
+    aci_wink80: dict[int, list[float]] = {h: [] for h in HORIZONS}
+    eligible_origins: dict[int, int] = dict.fromkeys(HORIZONS, 0)
+    censored_pit_or_end: dict[int, int] = dict.fromkeys(HORIZONS, 0)
     aci_by_race: dict[
-        str, dict[int, tuple[list[float], list[float], list[float], list[float]]]
+        str, dict[int, tuple[list[float], list[float], list[float], list[float], list[float]]]
     ] = {}
 
     for race in races:
@@ -373,9 +445,8 @@ def evaluate_hybrid_pace(
         stream.reset(race.circuit, race.total_laps)
         by_dl = {(lp.driver_number, lp.lap_number): lp for lp in race.laps}
         race_label = f"{race.spec.year}_{race.spec.circuit}"
-        aci_by_race[race_label] = {h: ([], [], [], []) for h in HORIZONS}
+        aci_by_race[race_label] = {h: ([], [], [], [], []) for h in HORIZONS}
 
-        # Pass 1: strictly causal feature extraction in lap order (independent of GBDT outputs).
         built_rows: dict[tuple[int, int], tuple[float, float]] = {}
         vecs_by_h: dict[int, list[np.ndarray]] = {h: [] for h in HORIZONS}
         keys_by_h: dict[int, list[tuple[int, int]]] = {h: [] for h in HORIZONS}
@@ -393,7 +464,6 @@ def evaluate_hybrid_pace(
                 vecs_by_h[h].append(vec)
                 keys_by_h[h].append((lp_idx, h))
 
-        # Batch GBDT predictions per race+horizon with 1 OpenMP thread to avoid ~7ms spin-up/row.
         resid_map: dict[tuple[int, int], float] = {}
         with threadpool_limits(limits=1, user_api="openmp"):
             for h in HORIZONS:
@@ -403,7 +473,6 @@ def evaluate_hybrid_pace(
                 for key, val in zip(keys_by_h[h], preds, strict=True):
                     resid_map[key] = float(val)
 
-        # Pass 2: exact chronological OnlineACI registration and delayed resolution.
         aci80 = {h: OnlineACI(alpha=0.20, step_size=0.04, horizon=h) for h in HORIZONS}
         aci90 = {h: OnlineACI(alpha=0.10, step_size=0.04, horizon=h) for h in HORIZONS}
 
@@ -424,13 +493,39 @@ def evaluate_hybrid_pace(
                     continue
                 m1_mean, m1_std = item
                 hyb_mean = m1_mean + resid_map[(lp_idx, h)]
+                oof_sd = bundle.oof_residual_std.get(h, m1_std)
+                hyb_scale = float(0.35 * m1_std + 0.65 * oof_sd)
 
-                # Register causally with Online ACI BEFORE looking at future outcome
-                hw80 = aci80[h].register(lp.driver_number, lp.lap_number + h, hyb_mean, m1_std)
-                hw90 = aci90[h].register(lp.driver_number, lp.lap_number + h, hyb_mean, m1_std)
+                lo_hw80, hi_hw80 = aci80[h].register_bounds(
+                    lp.driver_number,
+                    lp.lap_number + h,
+                    hyb_mean,
+                    hyb_scale,
+                    stint_number=lp.stint_number,
+                )
+                lo_hw90, hi_hw90 = aci90[h].register_bounds(
+                    lp.driver_number,
+                    lp.lap_number + h,
+                    hyb_mean,
+                    hyb_scale,
+                    stint_number=lp.stint_number,
+                )
+                hw80 = 0.5 * (lo_hw80 + hi_hw80)
+                hw90 = 0.5 * (lo_hw90 + hi_hw90)
 
+                eligible_origins[h] += 1
                 fut = by_dl.get((lp.driver_number, lp.lap_number + h))
-                if fut is None or not fut.is_clean or fut.stint_number != lp.stint_number:
+                if fut is None or fut.stint_number != lp.stint_number:
+                    censored_pit_or_end[h] += 1
+                    continue
+                if not fut.is_clean:
+                    continue
+                has_mid_neut = any(
+                    (mid := by_dl.get((lp.driver_number, lp.lap_number + k))) is not None
+                    and mid.is_neutralized
+                    for k in range(1, h + 1)
+                )
+                if has_mid_neut:
                     continue
 
                 m1_pts.append(
@@ -464,13 +559,13 @@ def evaluate_hybrid_pace(
                         horizon=h,
                         actual=fut.lap_duration,
                         pred_mean=hyb_mean,
-                        pred_std=m1_std,
+                        pred_std=hyb_scale,
                         has_rain=race.has_rain,
                         is_dry_compound=is_dry,
                     )
                 )
-                # Equivalent Gaussian std implied by ACI 80% half-width for CRPS/NLL audit
-                aci_equiv_std = hw80 / 1.28155
+                # Keep OOF residual scale blended with adaptive ACI factor (avoid NLL blowup)
+                aci_scale = float(0.5 * hyb_scale + 0.5 * (hw80 / 1.28155))
                 hyb_aci_pts.append(
                     ScoredPoint(
                         race_label=race_label,
@@ -484,43 +579,56 @@ def evaluate_hybrid_pace(
                         horizon=h,
                         actual=fut.lap_duration,
                         pred_mean=hyb_mean,
-                        pred_std=aci_equiv_std,
+                        pred_std=aci_scale,
                         has_rain=race.has_rain,
                         is_dry_compound=is_dry,
                     )
                 )
-                hit80 = 1.0 if abs(fut.lap_duration - hyb_mean) <= hw80 else 0.0
-                hit90 = 1.0 if abs(fut.lap_duration - hyb_mean) <= hw90 else 0.0
+                lo80 = hyb_mean - lo_hw80
+                hi80 = hyb_mean + hi_hw80
+                hit80 = 1.0 if (lo80 <= fut.lap_duration <= hi80) else 0.0
+                hit90 = (
+                    1.0 if (hyb_mean - lo_hw90 <= fut.lap_duration <= hyb_mean + hi_hw90) else 0.0
+                )
+                wink80 = (hi80 - lo80) + (2.0 / 0.20) * (
+                    max(lo80 - fut.lap_duration, 0.0) + max(fut.lap_duration - hi80, 0.0)
+                )
                 aci_hits80[h].append(hit80)
                 aci_hits90[h].append(hit90)
                 aci_hw80[h].append(hw80)
                 aci_hw90[h].append(hw90)
-                r80, r90, rhw80, rhw90 = aci_by_race[race_label][h]
+                aci_wink80[h].append(wink80)
+                r80, r90, rhw80, rhw90, rwink = aci_by_race[race_label][h]
                 r80.append(hit80)
                 r90.append(hit90)
                 rhw80.append(hw80)
                 rhw90.append(hw90)
+                rwink.append(wink80)
 
     overall_aci: dict[int, ACISummary] = {}
     for h in HORIZONS:
+        orig_n = max(eligible_origins[h], 1)
         overall_aci[h] = ACISummary(
             cov80=float(np.mean(aci_hits80[h])) if aci_hits80[h] else 0.0,
             cov90=float(np.mean(aci_hits90[h])) if aci_hits90[h] else 0.0,
             mean_hw80=float(np.mean(aci_hw80[h])) if aci_hw80[h] else 0.0,
             mean_hw90=float(np.mean(aci_hw90[h])) if aci_hw90[h] else 0.0,
             n=len(aci_hits80[h]),
+            winkler80=float(np.mean(aci_wink80[h])) if aci_wink80[h] else 0.0,
+            censored_pre_pit_rate=float(censored_pit_or_end[h] / orig_n),
         )
 
     race_aci: dict[str, dict[int, ACISummary]] = {}
     for rl, hmap in aci_by_race.items():
         race_aci[rl] = {}
-        for h, (r80, r90, rhw80, rhw90) in hmap.items():
+        for h, (r80, r90, rhw80, rhw90, rwink) in hmap.items():
             race_aci[rl][h] = ACISummary(
                 cov80=float(np.mean(r80)) if r80 else 0.0,
                 cov90=float(np.mean(r90)) if r90 else 0.0,
                 mean_hw80=float(np.mean(rhw80)) if rhw80 else 0.0,
                 mean_hw90=float(np.mean(rhw90)) if rhw90 else 0.0,
                 n=len(r80),
+                winkler80=float(np.mean(rwink)) if rwink else 0.0,
             )
 
     return (
@@ -552,6 +660,8 @@ def summarize_hybrid_pace(
                 "cov90": aci_summary[h].cov90,
                 "mean_hw80_s": aci_summary[h].mean_hw80,
                 "mean_hw90_s": aci_summary[h].mean_hw90,
+                "winkler80_s": aci_summary[h].winkler80,
+                "censored_pre_pit_rate": aci_summary[h].censored_pre_pit_rate,
             },
             "boot_hyb_minus_m1_mae": cluster_bootstrap_diff(hyb_h, m1_h, "mae"),
             "boot_hyb_minus_m1_crps": cluster_bootstrap_diff(hyb_h, m1_h, "crps"),

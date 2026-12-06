@@ -25,9 +25,14 @@ from f1strat.core.events import (
     RaceEvent,
     WeatherEvent,
 )
-from f1strat.core.types import LapRecord, RaceData
+from f1strat.core.types import WET_COMPOUNDS, LapRecord, RaceData
 from f1strat.ingest.loader import build_event_stream
-from f1strat.metrics import brier_score, cluster_bootstrap_binary_diff, log_loss_score
+from f1strat.metrics import (
+    brier_score,
+    cluster_bootstrap_binary_diff,
+    ece_score,
+    log_loss_score,
+)
 
 SC_FEATURE_NAMES: tuple[str, ...] = (
     "lap_number",
@@ -56,7 +61,6 @@ _SC_BASELINE_IDX: tuple[int, ...] = tuple(
     SC_FEATURE_NAMES.index(name) for name in SC_BASELINE_FEATURES
 )
 
-_WET_COMPOUNDS: frozenset[str] = frozenset({"INTERMEDIATE", "WET"})
 _YELLOW_FLAGS: frozenset[str] = frozenset({"YELLOW", "DOUBLE YELLOW"})
 _YELLOW_WINDOW_S = 300.0
 _TRACK_LIMITS_WINDOW_S = 450.0
@@ -143,7 +147,7 @@ class _CausalFieldState:
         self.lap_weather_ts: list[float] = []
         self.lap_weather_temps: list[float] = []
         self.lap_weather_rain: list[int] = []
-        self.wet_tyres_seen = False
+        self.pending_wet_pit: set[int] = set()
 
     def ingest(self, ev: RaceEvent) -> None:
         if isinstance(ev, RaceControlEvent):
@@ -156,16 +160,18 @@ class _CausalFieldState:
             self.weather_temps.append(float(ev.track_temp))
             self.weather_rain.append(int(ev.rainfall))
         elif isinstance(ev, PitEvent):
-            if ev.pit.compound_after.upper() in _WET_COMPOUNDS:
-                self.wet_tyres_seen = True
+            if ev.pit.compound_after.upper() in WET_COMPOUNDS:
+                self.pending_wet_pit.add(ev.pit.driver_number)
+            else:
+                self.pending_wet_pit.discard(ev.pit.driver_number)
         elif isinstance(ev, LapEvent):
             lp = ev.lap
             self.latest_lap_by_driver[lp.driver_number] = lp
             if lp.lap_number not in self.leader_finish_ts_by_lap:
                 self.leader_finish_ts_by_lap[lp.lap_number] = ev.event_ts
                 self.leader_laps_seen.append((ev.event_ts, lp.lap_number))
-            if lp.compound.upper() in _WET_COMPOUNDS:
-                self.wet_tyres_seen = True
+            if lp.compound.upper() not in WET_COMPOUNDS and lp.stint_lap >= 1:
+                self.pending_wet_pit.discard(lp.driver_number)
             self.lap_weather_ts.append(ev.event_ts)
             self.lap_weather_temps.append(float(lp.track_temp))
             self.lap_weather_rain.append(int(lp.rainfall))
@@ -217,9 +223,12 @@ class _CausalFieldState:
         min_active_lap = lap_number - _ACTIVE_CAR_LAP_LAG
         pack_1_5 = 0
         pack_1_0 = 0
+        any_wet_active = bool(self.pending_wet_pit)
         for lp in self.latest_lap_by_driver.values():
             if lp.lap_number < min_active_lap:
                 continue
+            if lp.compound.upper() in WET_COMPOUNDS:
+                any_wet_active = True
             if lp.gap_ahead_finish < 1.5:
                 pack_1_5 += 1
                 if lp.gap_ahead_finish < 1.0:
@@ -248,7 +257,7 @@ class _CausalFieldState:
             rainfall=rainfall,
             track_temp=track_temp,
             track_temp_delta_10m=temp_delta_10m,
-            is_wet_tyres_active=1.0 if self.wet_tyres_seen else 0.0,
+            is_wet_tyres_active=1.0 if any_wet_active else 0.0,
             circuit_sc_rate=float(np.clip(circuit_sc_rate, 0.0, 1.0)),
             laps_since_neutralized=laps_since_neut,
         )
@@ -288,6 +297,42 @@ def fit_circuit_sc_rates(
     return circuit_rates, global_rate
 
 
+def fit_loro_circuit_sc_rates(
+    train_races: list[RaceData],
+    shrink_k: float = 150.0,
+) -> tuple[dict[str, float], dict[str, float], float]:
+    """Compute leave-one-race-out circuit SC/VSC rates for leak-free training."""
+    full_rates, global_rate = fit_circuit_sc_rates(train_races, shrink_k=shrink_k)
+    per_race_counts: dict[str, tuple[str, int, int]] = {}
+    circuit_events: dict[str, int] = {}
+    circuit_laps: dict[str, int] = {}
+    total_events = 0
+    total_laps = 0
+
+    for race in train_races:
+        race_label = f"{race.spec.year}_{race.spec.circuit}"
+        n_laps = max(race.total_laps, 0)
+        n_sc_vsc = sum(1 for iv in race.neutralized if iv.kind in ("SC", "VSC"))
+        per_race_counts[race_label] = (race.circuit, n_sc_vsc, n_laps)
+        circuit_events[race.circuit] = circuit_events.get(race.circuit, 0) + n_sc_vsc
+        circuit_laps[race.circuit] = circuit_laps.get(race.circuit, 0) + n_laps
+        total_events += n_sc_vsc
+        total_laps += n_laps
+
+    race_to_rate: dict[str, float] = {}
+    for race_label, (circuit, r_ev, r_laps) in per_race_counts.items():
+        rem_laps = total_laps - r_laps
+        rem_ev = total_events - r_ev
+        g_loro = float(np.clip(rem_ev / rem_laps, 0.0, 1.0)) if rem_laps > 0 else global_rate
+        c_laps = circuit_laps[circuit] - r_laps
+        c_ev = circuit_events[circuit] - r_ev
+        denom = float(c_laps) + shrink_k
+        shrunk = (float(c_ev) + shrink_k * g_loro) / denom if denom > 0.0 else g_loro
+        race_to_rate[race_label] = float(np.clip(shrunk, 0.0, 1.0))
+
+    return race_to_rate, full_rates, global_rate
+
+
 def _leader_finish_timestamps(race: RaceData) -> dict[int, float]:
     leader_ts: dict[int, float] = {}
     for lp in race.laps:
@@ -303,6 +348,7 @@ def extract_sc_hazard_observations(
     circuit_rates: dict[str, float],
     global_rate: float,
     horizon: int = 5,
+    race_sc_rates: dict[str, float] | None = None,
 ) -> list[SCHazardObservation]:
     """Replay races strictly chronologically and emit green-flag SC/VSC hazard observations."""
     if horizon < 1:
@@ -318,7 +364,15 @@ def extract_sc_hazard_observations(
         events = build_event_stream(race, data_dir)
         state = _CausalFieldState()
         race_label = f"{race.spec.year}_{race.spec.circuit}"
-        circ_rate = float(np.clip(circuit_rates.get(race.circuit, global_rate), 0.0, 1.0))
+        circ_rate = float(
+            np.clip(
+                race_sc_rates.get(race_label, circuit_rates.get(race.circuit, global_rate))
+                if race_sc_rates is not None
+                else circuit_rates.get(race.circuit, global_rate),
+                0.0,
+                1.0,
+            )
+        )
 
         ev_idx = 0
         n_events = len(events)
@@ -458,10 +512,17 @@ class SCHazardModelBundle:
         horizon: int = 5,
         shrink_k: float = 150.0,
     ) -> SCHazardModelBundle:
-        """Fit circuit SC rates and all hazard models strictly on training races."""
-        circ_rates, global_rate = fit_circuit_sc_rates(train_races, shrink_k=shrink_k)
+        """Fit circuit SC rates (LORO on train) and all hazard models."""
+        race_rates, circ_rates, global_rate = fit_loro_circuit_sc_rates(
+            train_races, shrink_k=shrink_k
+        )
         train_obs = extract_sc_hazard_observations(
-            train_races, data_dir, circ_rates, global_rate, horizon=horizon
+            train_races,
+            data_dir,
+            circ_rates,
+            global_rate,
+            horizon=horizon,
+            race_sc_rates=race_rates,
         )
         return cls.fit(
             train_obs,
@@ -523,6 +584,7 @@ def score_sc_predictions(y_true: np.ndarray, probs: np.ndarray) -> dict[str, flo
             "pos_rate": 0.0,
             "brier": 0.0,
             "logloss": 0.0,
+            "ece": 0.0,
             "pr_auc": 0.0,
             "roc_auc": 0.5,
         }
@@ -534,6 +596,7 @@ def score_sc_predictions(y_true: np.ndarray, probs: np.ndarray) -> dict[str, flo
         "pos_rate": float(np.mean(y_true)),
         "brier": brier_score(y_true, probs),
         "logloss": log_loss_score(y_true, probs),
+        "ece": ece_score(y_true, probs),
         "pr_auc": pr_auc,
         "roc_auc": roc_auc,
     }
@@ -566,9 +629,14 @@ def evaluate_sc_hazard_benchmark(
     shrink_k: float = 150.0,
 ) -> tuple[SCHazardModelBundle, dict[str, object]]:
     """Train strictly on train_races and evaluate dynamic SC/VSC hazard on unseen splits."""
-    circ_rates, global_rate = fit_circuit_sc_rates(train_races, shrink_k=shrink_k)
+    race_rates, circ_rates, global_rate = fit_loro_circuit_sc_rates(train_races, shrink_k=shrink_k)
     train_obs = extract_sc_hazard_observations(
-        train_races, data_dir, circ_rates, global_rate, horizon=horizon
+        train_races,
+        data_dir,
+        circ_rates,
+        global_rate,
+        horizon=horizon,
+        race_sc_rates=race_rates,
     )
     bundle = SCHazardModelBundle.fit(
         train_obs,

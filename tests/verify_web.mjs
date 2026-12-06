@@ -137,6 +137,8 @@ try {
       const title = document.querySelector("#case-tablist button[aria-selected='true']")?.textContent;
       const p2Gap = document.querySelectorAll("#timing-body tr")?.[1]?.children?.[4]?.textContent;
       return {
+        hasHeroStage: Boolean(document.getElementById("hero-stage")),
+        hasScrollProgress: Boolean(document.getElementById("scroll-progress")),
         title: title?.trim(),
         renderer: document.getElementById("renderer-badge")?.textContent?.trim() || "missing",
         lapReadout: document.getElementById("lap-readout")?.textContent?.trim(),
@@ -269,6 +271,8 @@ try {
   if (!expandAllText?.includes("Collapse")) failures.push(`toggle unexpected: ${expandAllText}`);
   if (!collapseAllText?.includes("Expand")) failures.push(`toggle 2 unexpected: ${collapseAllText}`);
   for (const r of tabResults) {
+    if (!r.hasHeroStage) failures.push(`${r.title}: missing hero-stage`);
+    if (!r.hasScrollProgress) failures.push(`${r.title}: missing scroll-progress`);
     if (r.storySteps !== 3) failures.push(`${r.title}: expected 3 story steps, got ${r.storySteps}`);
     if (r.rejoinPills < 5) failures.push(`${r.title}: expected >=5 rejoin pills, got ${r.rejoinPills}`);
     if (r.canvasW <= 0 || r.renderedSignalPixels < 20) {

@@ -6,10 +6,12 @@ from dataclasses import dataclass
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
+from scipy.optimize import minimize
 from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
 from sklearn.inspection import permutation_importance
 from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.metrics import average_precision_score, roc_auc_score
+from sklearn.model_selection import GroupKFold
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from threadpoolctl import threadpool_limits
@@ -19,6 +21,7 @@ from f1strat.metrics import (
     brier_score,
     cluster_bootstrap_binary_diff,
     cluster_bootstrap_regression_diff,
+    ece_score,
     log_loss_score,
 )
 from f1strat.models.pace_bayes import HierarchicalOnlineForecaster, PriorParams
@@ -106,13 +109,7 @@ class BattleObservation:
 
 
 def _is_eligible_battle_lap(lp: LapRecord) -> bool:
-    return (
-        lp.lap_number >= 3
-        and not lp.is_pit_in
-        and not lp.is_pit_out
-        and not lp.is_neutralized
-        and lp.is_clean
-    )
+    return lp.lap_number >= 3 and not lp.is_pit_in and not lp.is_pit_out and not lp.is_neutralized
 
 
 def _group_laps_by_number(laps: list[LapRecord]) -> dict[int, list[LapRecord]]:
@@ -129,23 +126,37 @@ def _clean_air_pred_for_lap(
     target_lap: LapRecord,
     prev_lap: LapRecord | None,
     race_start_temp: float | None,
+    last_clean_stint_post: tuple[np.ndarray, str] | None = None,
 ) -> float | None:
     """Predict clean-air lap duration for target_lap from M1-v2 posterior through lap t-1."""
     if prev_lap is None or prev_lap.stint_number != target_lap.stint_number:
         return None
-    post = m1.posterior(driver_number)
-    if post is None:
-        return None
-    mean_vec, _ = post
-    t0 = race_start_temp if race_start_temp is not None else prev_lap.track_temp
-    # Tyre age at lap t start equals prev_lap.tyre_age + (lap_t - prev_lap) on the same stint.
     lap_delta = target_lap.lap_number - prev_lap.lap_number
     if lap_delta <= 0:
         return None
     est_tyre_age = float(prev_lap.tyre_age + lap_delta)
-    x = np.array([1.0, est_tyre_age], dtype=float)
+    t0 = race_start_temp if race_start_temp is not None else prev_lap.track_temp
     temp_term = priors.track_temp_coef * (prev_lap.track_temp - t0)
-    return float(x @ mean_vec - priors.fuel_burn_s_per_lap * target_lap.lap_number + temp_term)
+
+    post = m1.posterior(driver_number)
+    if post is not None:
+        mean_vec, _ = post
+        x = np.array([1.0, est_tyre_age], dtype=float)
+        return float(x @ mean_vec - priors.fuel_burn_s_per_lap * target_lap.lap_number + temp_term)
+
+    if last_clean_stint_post is None:
+        return None
+    prev_mean, prev_comp = last_clean_stint_post
+    comp_off = priors.compound_pace_offset_vs_medium
+    comp_shift = comp_off.get(target_lap.compound, 0.0) - comp_off.get(prev_comp, 0.0)
+    pooled_slope = float(priors.global_compound_slope_mean.get(target_lap.compound, 0.06))
+    eff_alpha = float(prev_mean[0]) + comp_shift
+    return float(
+        eff_alpha
+        + pooled_slope * est_tyre_age
+        - priors.fuel_burn_s_per_lap * target_lap.lap_number
+        + temp_term
+    )
 
 
 def fit_circuit_overtake_rates(
@@ -189,14 +200,72 @@ def fit_circuit_overtake_rates(
     return circuit_rates, float(np.clip(global_rate, 0.0, 1.0))
 
 
+def fit_loro_circuit_overtake_rates(
+    train_races: list[RaceData],
+    max_gap_s: float = 2.0,
+    shrink_k: float = 25.0,
+) -> tuple[dict[str, float], dict[str, float], float]:
+    """Compute leave-one-race-out circuit overtake rates for leak-free training."""
+    full_rates, global_rate = fit_circuit_overtake_rates(
+        train_races, max_gap_s=max_gap_s, shrink_k=shrink_k
+    )
+    per_race_counts: dict[str, tuple[str, int, int]] = {}
+    circuit_totals: dict[str, int] = {}
+    circuit_passes: dict[str, int] = {}
+    total_battles = 0
+    total_passes = 0
+
+    for race in train_races:
+        race_label = f"{race.spec.year}_{race.spec.circuit}"
+        r_battles = 0
+        r_passes = 0
+        by_lap = _group_laps_by_number(race.laps)
+        for lap_num in sorted(by_lap):
+            if lap_num < 3:
+                continue
+            by_start = sorted(by_lap[lap_num], key=lambda lp: (lp.start_ts, lp.driver_number))
+            for idx in range(1, len(by_start)):
+                defender = by_start[idx - 1]
+                attacker = by_start[idx]
+                gap_start = attacker.start_ts - defender.start_ts
+                if not (0.05 <= gap_start <= max_gap_s):
+                    continue
+                if not (_is_eligible_battle_lap(defender) and _is_eligible_battle_lap(attacker)):
+                    continue
+                passed = 1 if attacker.finish_ts < defender.finish_ts else 0
+                r_battles += 1
+                r_passes += passed
+        per_race_counts[race_label] = (race.circuit, r_battles, r_passes)
+        circuit_totals[race.circuit] = circuit_totals.get(race.circuit, 0) + r_battles
+        circuit_passes[race.circuit] = circuit_passes.get(race.circuit, 0) + r_passes
+        total_battles += r_battles
+        total_passes += r_passes
+
+    race_to_rate: dict[str, float] = {}
+    for race_label, (circuit, r_battles, r_passes) in per_race_counts.items():
+        rem_total = total_battles - r_battles
+        rem_passes = total_passes - r_passes
+        g_loro = float(rem_passes / rem_total) if rem_total > 0 else 0.10
+        c_total = circuit_totals[circuit] - r_battles
+        c_passes = circuit_passes[circuit] - r_passes
+        if c_total > 0:
+            shrunk = (float(c_passes) + shrink_k * g_loro) / (float(c_total) + shrink_k)
+        else:
+            shrunk = g_loro
+        race_to_rate[race_label] = float(np.clip(shrunk, 0.0, 1.0))
+
+    return race_to_rate, full_rates, global_rate
+
+
 def extract_battle_observations(
     races: list[RaceData],
     priors: PriorParams,
     circuit_pass_rates: dict[str, float],
     global_pass_rate: float,
     max_gap_s: float = 2.0,
+    race_pass_rates: dict[str, float] | None = None,
 ) -> list[BattleObservation]:
-    """Replay races causally by lap and extract pre-lap battle features and outcomes."""
+    """Replay races strictly chronologically by finish_ts and extract causal battle features."""
     observations: list[BattleObservation] = []
     comp_off = priors.compound_pace_offset_vs_medium
 
@@ -204,104 +273,58 @@ def extract_battle_observations(
         m1 = HierarchicalOnlineForecaster(priors, pooling_mode="team_adaptive")
         m1.reset(race.circuit)
         race_label = f"{race.spec.year}_{race.spec.circuit}"
-        circ_rate = float(np.clip(circuit_pass_rates.get(race.circuit, global_pass_rate), 0.0, 1.0))
+        circ_rate = float(
+            np.clip(
+                race_pass_rates.get(
+                    race_label, circuit_pass_rates.get(race.circuit, global_pass_rate)
+                )
+                if race_pass_rates is not None
+                else circuit_pass_rates.get(race.circuit, global_pass_rate),
+                0.0,
+                1.0,
+            )
+        )
+        sorted_laps = sorted(race.laps, key=lambda x: (x.finish_ts, x.driver_number))
         by_lap = _group_laps_by_number(race.laps)
+
+        candidates: list[tuple[float, int, LapRecord, LapRecord]] = []
+        for lap_num in sorted(by_lap):
+            lap_records = by_lap[lap_num]
+            if lap_num < 3 or len(lap_records) < 2:
+                continue
+            by_start = sorted(lap_records, key=lambda lp: (lp.start_ts, lp.driver_number))
+            for idx in range(1, len(by_start)):
+                defender = by_start[idx - 1]
+                attacker = by_start[idx]
+                gap_start = float(attacker.start_ts - defender.start_ts)
+                if not (0.05 <= gap_start <= max_gap_s):
+                    continue
+                if not (_is_eligible_battle_lap(defender) and _is_eligible_battle_lap(attacker)):
+                    continue
+                candidates.append((attacker.start_ts, lap_num, defender, attacker))
+
+        candidates.sort(key=lambda item: (item[0], item[1], item[3].driver_number))
 
         race_start_temp: float | None = None
         last_lap_by_driver: dict[int, LapRecord] = {}
+        last_clean_stint_post: dict[int, tuple[np.ndarray, str]] = {}
         st_speeds_by_driver: dict[int, list[float]] = {}
         last_race_rainfall = 0
+        lap_cursor = 0
+        n_laps_sorted = len(sorted_laps)
 
-        for lap_num in sorted(by_lap):
-            lap_records = by_lap[lap_num]
-
-            # Build all lap-t predictions strictly BEFORE observing any lap-t completions.
-            if lap_num >= 3 and len(lap_records) >= 2:
-                by_start = sorted(lap_records, key=lambda lp: (lp.start_ts, lp.driver_number))
-                lap_frac = float(np.clip(lap_num / float(max(race.total_laps, 1)), 0.0, 1.0))
-
-                for idx in range(1, len(by_start)):
-                    defender = by_start[idx - 1]
-                    attacker = by_start[idx]
-                    gap_start = float(attacker.start_ts - defender.start_ts)
-                    if not (0.05 <= gap_start <= max_gap_s):
-                        continue
-                    if not (
-                        _is_eligible_battle_lap(defender) and _is_eligible_battle_lap(attacker)
-                    ):
-                        continue
-
-                    prev_def = last_lap_by_driver.get(defender.driver_number)
-                    prev_att = last_lap_by_driver.get(attacker.driver_number)
-                    def_pred = _clean_air_pred_for_lap(
-                        m1, priors, defender.driver_number, defender, prev_def, race_start_temp
-                    )
-                    att_pred = _clean_air_pred_for_lap(
-                        m1, priors, attacker.driver_number, attacker, prev_att, race_start_temp
-                    )
-                    if def_pred is None or att_pred is None:
-                        continue
-
-                    att_speeds = st_speeds_by_driver.get(attacker.driver_number, [])
-                    def_speeds = st_speeds_by_driver.get(defender.driver_number, [])
-                    if att_speeds and def_speeds:
-                        st_delta = float(np.median(att_speeds) - np.median(def_speeds))
-                    else:
-                        st_delta = 0.0
-
-                    def_gap_ahead = max(0.0, float(defender.gap_ahead_start))
-                    def_in_drs = 1.0 if def_gap_ahead < 1.0 else 0.0
-                    att_in_drs = 1.0 if gap_start < 1.0 else 0.0
-
-                    # Use causal weather from lap t-1 finish (= lap t start) so lap-t weather
-                    # cannot leak backward into pre-lap features.
-                    causal_rain = prev_att.rainfall if prev_att is not None else last_race_rainfall
-
-                    features = BattleFeatures(
-                        gap_start_s=gap_start,
-                        clean_pace_delta_s=float(def_pred - att_pred),
-                        tyre_age_delta=float(defender.tyre_age - attacker.tyre_age),
-                        compound_pace_delta_s=float(
-                            comp_off.get(defender.compound, 0.0)
-                            - comp_off.get(attacker.compound, 0.0)
-                        ),
-                        st_speed_delta_kph=st_delta,
-                        defender_in_drs_train=def_in_drs,
-                        defender_gap_ahead_s=def_gap_ahead,
-                        in_drs_range=att_in_drs,
-                        circuit_overtake_rate=circ_rate,
-                        lap_fraction=lap_frac,
-                        rainfall=float(np.clip(causal_rain, 0.0, 1.0)),
-                    )
-
-                    overtook = 1 if attacker.finish_ts < defender.finish_ts else 0
-                    attacker_delay = float(attacker.lap_duration - att_pred)
-                    pair_key = (
-                        f"{race.spec.session_key}_{attacker.driver_number}_{defender.driver_number}"
-                    )
-
-                    observations.append(
-                        BattleObservation(
-                            race_label=race_label,
-                            circuit=race.circuit,
-                            split=race.spec.split,
-                            lap_number=lap_num,
-                            attacker_code=attacker.driver_code,
-                            defender_code=defender.driver_code,
-                            pair_cluster_key=pair_key,
-                            features=features,
-                            overtook=overtook,
-                            attacker_delay_s=attacker_delay,
-                        )
-                    )
-
-            # Observe lap_num completions strictly in chronological finish_ts order.
-            for lp in sorted(lap_records, key=lambda x: (x.finish_ts, x.driver_number)):
+        for cutoff_ts, lap_num, defender, attacker in candidates:
+            while lap_cursor < n_laps_sorted and sorted_laps[lap_cursor].finish_ts <= cutoff_ts:
+                lp = sorted_laps[lap_cursor]
+                lap_cursor += 1
                 if race_start_temp is None:
                     race_start_temp = lp.track_temp
                 m1.observe(lp)
                 last_lap_by_driver[lp.driver_number] = lp
                 last_race_rainfall = lp.rainfall
+                post_obs = m1.posterior(lp.driver_number)
+                if post_obs is not None:
+                    last_clean_stint_post[lp.driver_number] = (post_obs[0].copy(), lp.compound)
                 if (
                     lp.st_speed is not None
                     and lp.st_speed > 0.0
@@ -311,6 +334,79 @@ def extract_battle_observations(
                 ):
                     st_speeds_by_driver.setdefault(lp.driver_number, []).append(float(lp.st_speed))
 
+            prev_def = last_lap_by_driver.get(defender.driver_number)
+            prev_att = last_lap_by_driver.get(attacker.driver_number)
+            def_pred = _clean_air_pred_for_lap(
+                m1,
+                priors,
+                defender.driver_number,
+                defender,
+                prev_def,
+                race_start_temp,
+                last_clean_stint_post.get(defender.driver_number),
+            )
+            att_pred = _clean_air_pred_for_lap(
+                m1,
+                priors,
+                attacker.driver_number,
+                attacker,
+                prev_att,
+                race_start_temp,
+                last_clean_stint_post.get(attacker.driver_number),
+            )
+            if def_pred is None or att_pred is None:
+                continue
+
+            gap_start = float(attacker.start_ts - defender.start_ts)
+            lap_frac = float(np.clip(lap_num / float(max(race.total_laps, 1)), 0.0, 1.0))
+
+            att_speeds = st_speeds_by_driver.get(attacker.driver_number, [])
+            def_speeds = st_speeds_by_driver.get(defender.driver_number, [])
+            if att_speeds and def_speeds:
+                st_delta = float(np.median(att_speeds) - np.median(def_speeds))
+            else:
+                st_delta = 0.0
+
+            def_gap_ahead = max(0.0, float(defender.gap_ahead_start))
+            def_in_drs = 1.0 if def_gap_ahead < 1.0 else 0.0
+            att_in_drs = 1.0 if gap_start < 1.0 else 0.0
+            causal_rain = prev_att.rainfall if prev_att is not None else last_race_rainfall
+
+            features = BattleFeatures(
+                gap_start_s=gap_start,
+                clean_pace_delta_s=float(def_pred - att_pred),
+                tyre_age_delta=float(defender.tyre_age - attacker.tyre_age),
+                compound_pace_delta_s=float(
+                    comp_off.get(defender.compound, 0.0) - comp_off.get(attacker.compound, 0.0)
+                ),
+                st_speed_delta_kph=st_delta,
+                defender_in_drs_train=def_in_drs,
+                defender_gap_ahead_s=def_gap_ahead,
+                in_drs_range=att_in_drs,
+                circuit_overtake_rate=circ_rate,
+                lap_fraction=lap_frac,
+                rainfall=float(np.clip(causal_rain, 0.0, 1.0)),
+            )
+
+            overtook = 1 if attacker.finish_ts < defender.finish_ts else 0
+            attacker_delay = float(attacker.lap_duration - att_pred)
+            pair_key = f"{race.spec.session_key}_{attacker.driver_number}_{defender.driver_number}"
+
+            observations.append(
+                BattleObservation(
+                    race_label=race_label,
+                    circuit=race.circuit,
+                    split=race.spec.split,
+                    lap_number=lap_num,
+                    attacker_code=attacker.driver_code,
+                    defender_code=defender.driver_code,
+                    pair_cluster_key=pair_key,
+                    features=features,
+                    overtook=overtook,
+                    attacker_delay_s=attacker_delay,
+                )
+            )
+
     return observations
 
 
@@ -319,6 +415,73 @@ def observations_to_matrix(observations: list[BattleObservation]) -> np.ndarray:
     if not observations:
         return np.empty((0, len(BATTLE_FEATURE_NAMES)), dtype=float)
     return np.vstack([obs.features.to_array() for obs in observations])
+
+
+def _apply_platt(probs: np.ndarray, scale: float, bias: float) -> np.ndarray:
+    p_clip = np.clip(probs, 1e-6, 1.0 - 1e-6)
+    logits = np.log(p_clip / (1.0 - p_clip))
+    z = np.clip(scale * logits + bias, -30.0, 30.0)
+    return np.asarray(1.0 / (1.0 + np.exp(-z)), dtype=float)
+
+
+def _fit_overtake_platt_calibrator(
+    train_observations: list[BattleObservation],
+    *,
+    use_baseline: bool = False,
+) -> tuple[float, float]:
+    """Fit race-grouped out-of-fold Platt (scale, bias) strictly on training races."""
+    groups = np.array([obs.race_label for obs in train_observations])
+    unique_races = np.unique(groups)
+    y_pass = np.array([obs.overtook for obs in train_observations], dtype=int)
+    if unique_races.size < 3 or int(np.sum(y_pass)) < 15:
+        return (1.0, 0.0)
+
+    x_full = observations_to_matrix(train_observations)
+    x_tr = x_full[:, _PASS_BASELINE_IDX] if use_baseline else x_full
+    gkf = GroupKFold(n_splits=min(5, int(unique_races.size)))
+    oof_probs = np.empty(len(y_pass), dtype=float)
+    valid_mask = np.zeros(len(y_pass), dtype=bool)
+    pass_min_leaf = min(35, max(5, len(y_pass) // 10))
+
+    for tr_idx, va_idx in gkf.split(x_tr, y_pass, groups):
+        if np.unique(y_pass[tr_idx]).size < 2:
+            continue
+        if use_baseline:
+            clf = Pipeline(
+                [("scale", StandardScaler()), ("clf", LogisticRegression(C=1.0, max_iter=500))]
+            )
+            clf.fit(x_tr[tr_idx], y_pass[tr_idx])
+            oof_probs[va_idx] = clf.predict_proba(x_tr[va_idx])[:, 1]
+        else:
+            gb = HistGradientBoostingClassifier(
+                max_depth=3,
+                min_samples_leaf=pass_min_leaf,
+                learning_rate=0.03,
+                max_iter=120,
+                l2_regularization=5.0,
+                random_state=42,
+            )
+            gb.fit(x_tr[tr_idx], y_pass[tr_idx])
+            oof_probs[va_idx] = gb.predict_proba(x_tr[va_idx])[:, 1]
+        valid_mask[va_idx] = True
+
+    if int(np.sum(valid_mask)) < 40 or np.unique(y_pass[valid_mask]).size < 2:
+        return (1.0, 0.0)
+
+    y_oof = y_pass[valid_mask].astype(float)
+    p_oof = np.clip(oof_probs[valid_mask], 1e-6, 1.0 - 1e-6)
+    z_oof = np.log(p_oof / (1.0 - p_oof))
+
+    def _nll(params: np.ndarray) -> float:
+        z = np.clip(float(params[0]) * z_oof + float(params[1]), -30.0, 30.0)
+        p = np.clip(1.0 / (1.0 + np.exp(-z)), 1e-6, 1.0 - 1e-6)
+        return float(-np.mean(y_oof * np.log(p) + (1.0 - y_oof) * np.log(1.0 - p)))
+
+    opt = minimize(_nll, x0=np.array([1.0, 0.0], dtype=float), method="BFGS")
+    return (
+        float(np.clip(opt.x[0], 0.25, 3.0)),
+        float(np.clip(opt.x[1], -3.0, 3.0)),
+    )
 
 
 @dataclass(frozen=True)
@@ -333,6 +496,10 @@ class OvertakeModelBundle:
     train_blocked_delay_mean: float
     circuit_pass_rates: dict[str, float]
     global_pass_rate: float
+    pass_logit_scale: float = 1.0
+    pass_logit_bias: float = 0.0
+    base_logit_scale: float = 1.0
+    base_logit_bias: float = 0.0
 
     @classmethod
     def fit(
@@ -350,14 +517,13 @@ class OvertakeModelBundle:
         if np.unique(y_pass).size < 2:
             raise ValueError("train_observations must contain both pass and non-pass outcomes")
 
-        blocked_mask = y_pass == 0
-        x_blocked_full = x_full[blocked_mask]
-        y_blocked_raw = np.array(
-            [obs.attacker_delay_s for obs in train_observations if obs.overtook == 0],
-            dtype=float,
-        )
-        if y_blocked_raw.size < 2:
+        blocked_obs = [obs for obs in train_observations if obs.overtook == 0]
+        if len(blocked_obs) < 2:
             raise ValueError("train_observations must contain at least 2 blocked-lap rows")
+        faster_att_obs = [obs for obs in blocked_obs if obs.features.clean_pace_delta_s >= -0.15]
+        delay_train_obs = faster_att_obs if len(faster_att_obs) >= 50 else blocked_obs
+        x_blocked_full = observations_to_matrix(delay_train_obs)
+        y_blocked_raw = np.array([obs.attacker_delay_s for obs in delay_train_obs], dtype=float)
         y_blocked_clipped = np.clip(y_blocked_raw, DELAY_TRAIN_CLIP_LO, DELAY_TRAIN_CLIP_HI)
 
         x_pass_base = x_full[:, _PASS_BASELINE_IDX]
@@ -401,6 +567,17 @@ class OvertakeModelBundle:
         )
         delay_model.fit(x_blocked_full, y_blocked_clipped)
 
+        pass_scale, pass_bias = _fit_overtake_platt_calibrator(
+            train_observations, use_baseline=False
+        )
+        base_scale, base_bias = _fit_overtake_platt_calibrator(
+            train_observations, use_baseline=True
+        )
+        all_blocked_raw = np.clip(
+            np.array([obs.attacker_delay_s for obs in blocked_obs], dtype=float),
+            DELAY_TRAIN_CLIP_LO,
+            DELAY_TRAIN_CLIP_HI,
+        )
         emp_pass_rate = float(np.mean(y_pass))
         return cls(
             pass_baseline=pass_baseline,
@@ -408,9 +585,13 @@ class OvertakeModelBundle:
             delay_baseline=delay_baseline,
             delay_model=delay_model,
             train_pass_rate=emp_pass_rate,
-            train_blocked_delay_mean=float(np.mean(y_blocked_clipped)),
+            train_blocked_delay_mean=float(np.mean(all_blocked_raw)),
             circuit_pass_rates=dict(circuit_pass_rates) if circuit_pass_rates is not None else {},
             global_pass_rate=emp_pass_rate if global_pass_rate is None else global_pass_rate,
+            pass_logit_scale=pass_scale,
+            pass_logit_bias=pass_bias,
+            base_logit_scale=base_scale,
+            base_logit_bias=base_bias,
         )
 
     @classmethod
@@ -421,12 +602,17 @@ class OvertakeModelBundle:
         max_gap_s: float = 2.0,
         shrink_k: float = 25.0,
     ) -> OvertakeModelBundle:
-        """Fit circuit pass rates and both ML/baseline model pairs strictly on training races."""
-        circ_rates, global_rate = fit_circuit_overtake_rates(
+        """Fit circuit pass rates (LORO on train) and both ML/baseline model pairs."""
+        race_rates, circ_rates, global_rate = fit_loro_circuit_overtake_rates(
             train_races, max_gap_s=max_gap_s, shrink_k=shrink_k
         )
         train_obs = extract_battle_observations(
-            train_races, priors, circ_rates, global_rate, max_gap_s=max_gap_s
+            train_races,
+            priors,
+            circ_rates,
+            global_rate,
+            max_gap_s=max_gap_s,
+            race_pass_rates=race_rates,
         )
         return cls.fit(train_obs, circuit_pass_rates=circ_rates, global_pass_rate=global_rate)
 
@@ -434,18 +620,27 @@ class OvertakeModelBundle:
         """Predict pass probability and expected blocked-lap delay for one battle."""
         x_row = features.to_array().reshape(1, -1)
         with threadpool_limits(limits=1, user_api="openmp"):
-            prob = float(np.clip(self.pass_model.predict_proba(x_row)[0, 1], 0.0, 1.0))
+            raw_prob = np.asarray(self.pass_model.predict_proba(x_row)[:, 1], dtype=float)
             delay = float(self.delay_model.predict(x_row)[0])
+        prob = float(
+            np.clip(
+                _apply_platt(raw_prob, self.pass_logit_scale, self.pass_logit_bias)[0], 0.0, 1.0
+            )
+        )
         return OvertakePrediction(pass_prob=prob, expected_blocked_delay_s=delay)
 
     def predict_pass_proba_baseline(self, x_full: np.ndarray) -> np.ndarray:
-        probs = self.pass_baseline.predict_proba(x_full[:, _PASS_BASELINE_IDX])[:, 1]
-        return np.asarray(np.clip(probs, 0.0, 1.0), dtype=float)
+        raw_probs = np.asarray(
+            self.pass_baseline.predict_proba(x_full[:, _PASS_BASELINE_IDX])[:, 1], dtype=float
+        )
+        cal = _apply_platt(raw_probs, self.base_logit_scale, self.base_logit_bias)
+        return np.asarray(np.clip(cal, 0.0, 1.0), dtype=float)
 
     def predict_pass_proba_ml(self, x_full: np.ndarray) -> np.ndarray:
         with threadpool_limits(limits=1, user_api="openmp"):
-            probs = self.pass_model.predict_proba(x_full)[:, 1]
-        return np.asarray(np.clip(probs, 0.0, 1.0), dtype=float)
+            raw_probs = np.asarray(self.pass_model.predict_proba(x_full)[:, 1], dtype=float)
+        cal = _apply_platt(raw_probs, self.pass_logit_scale, self.pass_logit_bias)
+        return np.asarray(np.clip(cal, 0.0, 1.0), dtype=float)
 
     def predict_delay_baseline(self, x_full: np.ndarray) -> np.ndarray:
         preds = self.delay_baseline.predict(x_full[:, _DELAY_BASELINE_IDX])
@@ -467,6 +662,7 @@ def score_pass_predictions(y_true: np.ndarray, probs: np.ndarray) -> dict[str, f
         "pos_rate": float(np.mean(y_true)) if len(y_true) > 0 else 0.0,
         "brier": brier_score(y_true, probs),
         "logloss": log_loss_score(y_true, probs),
+        "ece": ece_score(y_true, probs),
         "pr_auc": pr_auc,
         "roc_auc": roc_auc,
     }
@@ -491,9 +687,9 @@ def bootstrap_pass_diff(
     n_boot: int = 1000,
     seed: int = 19,
 ) -> dict[str, float]:
-    """Pair-clustered 95% bootstrap CI for (model_a - model_b) on LogLoss and Brier."""
+    """Race-clustered 95% bootstrap CI for (model_a - model_b) on LogLoss and Brier."""
     return cluster_bootstrap_binary_diff(
-        [obs.pair_cluster_key for obs in observations],
+        [obs.race_label for obs in observations],
         y_true,
         p_a,
         p_b,
@@ -510,9 +706,9 @@ def bootstrap_delay_diff(
     n_boot: int = 1000,
     seed: int = 19,
 ) -> dict[str, float]:
-    """Pair-clustered 95% bootstrap CI for (model_a - model_b) on MAE and RMSE."""
+    """Race-clustered 95% bootstrap CI for (model_a - model_b) on MAE and RMSE."""
     return cluster_bootstrap_regression_diff(
-        [obs.pair_cluster_key for obs in observations],
+        [obs.race_label for obs in observations],
         y_true,
         pred_a,
         pred_b,
@@ -529,11 +725,16 @@ def evaluate_overtake_benchmark(
     shrink_k: float = 25.0,
 ) -> tuple[OvertakeModelBundle, dict[str, object]]:
     """Train strictly on train_races and evaluate on unseen splits."""
-    circ_rates, global_rate = fit_circuit_overtake_rates(
+    race_rates, circ_rates, global_rate = fit_loro_circuit_overtake_rates(
         train_races, max_gap_s=max_gap_s, shrink_k=shrink_k
     )
     train_obs = extract_battle_observations(
-        train_races, priors, circ_rates, global_rate, max_gap_s=max_gap_s
+        train_races,
+        priors,
+        circ_rates,
+        global_rate,
+        max_gap_s=max_gap_s,
+        race_pass_rates=race_rates,
     )
     bundle = OvertakeModelBundle.fit(
         train_obs, circuit_pass_rates=circ_rates, global_pass_rate=global_rate

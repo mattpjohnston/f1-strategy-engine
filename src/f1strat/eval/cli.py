@@ -95,8 +95,9 @@ def evaluate_pace_models(
     factories = [
         lambda: FuelPersistenceForecaster(priors),
         lambda: OnlineLocalLinearForecaster(priors),
-        lambda: HierarchicalOnlineForecaster(priors, use_cross_car_pooling=False),
-        lambda: HierarchicalOnlineForecaster(priors, use_cross_car_pooling=True),
+        lambda: HierarchicalOnlineForecaster(priors, pooling_mode="none"),
+        lambda: HierarchicalOnlineForecaster(priors, pooling_mode="flat"),
+        lambda: HierarchicalOnlineForecaster(priors, pooling_mode="team_adaptive"),
     ]
     single_results: dict[str, list[ScoredPoint]] = {}
     cum_results: dict[str, list[ScoredPoint]] = {}
@@ -123,6 +124,13 @@ def evaluate_pace_models(
                 for h in HORIZONS:
                     fut = by_dl.get((lp.driver_number, lp.lap_number + h))
                     if fut is None or not fut.is_clean or fut.stint_number != lp.stint_number:
+                        continue
+                    has_mid_neut = any(
+                        (mid := by_dl.get((lp.driver_number, lp.lap_number + k))) is not None
+                        and mid.is_neutralized
+                        for k in range(1, h + 1)
+                    )
+                    if has_mid_neut:
                         continue
                     fc = model.predict(lp.driver_number, h)
                     if fc is None:
@@ -632,48 +640,89 @@ def _as_float(val: object, default: float) -> float:
 
 
 def _load_benchmark_cards(out_dir: Path) -> tuple[float, list[BenchmarkCardMetric]]:
-    """Build manifest metrics from saved 86-race JSON reports with verified fallbacks."""
+    """Build manifest metrics dynamically from saved 86-race JSON reports."""
     sim_j = _as_dict(_read_json_dict(out_dir / "eval_sim20_all86.json").get("sim20"))
-    sim_med_ms = round(_as_float(sim_j.get("rollouts_1000_median_ms"), 1157.2), 1)
+    sim_med_ms = round(_as_float(sim_j.get("rollouts_1000_median_ms"), 0.0), 1)
+
+    hyb_j = _as_dict(_read_json_dict(out_dir / "eval_hybrid_all86.json").get("hybrid"))
+    hyb_25 = _as_dict(_as_dict(hyb_j.get("holdout_2025")).get("H5"))
+    hyb_26 = _as_dict(_as_dict(hyb_j.get("reg_shift_2026")).get("H5"))
+
+    def _fmt_hybrid(hs: dict[str, object]) -> str:
+        aci = _as_dict(hs.get("Hybrid_ML_OnlineACI"))
+        aci_ex = _as_dict(hs.get("aci_exact"))
+        boot = _as_dict(hs.get("boot_aci_minus_m1_crps"))
+        if not aci or not aci_ex:
+            return "Run hybrid --all-cached"
+        return (
+            f"CRPS {_as_float(aci.get('crps'), 0.0):.3f} "
+            f"({_as_float(boot.get('mean_diff'), 0.0):+.3f}), "
+            f"Cov80 {_as_float(aci_ex.get('cov80'), 0.0):.3f}"
+        )
 
     pit_j = _as_dict(_read_json_dict(out_dir / "eval_pit_all86.json").get("pit"))
     pt_splits = _as_dict(_as_dict(pit_j.get("pit_trigger")).get("splits"))
-    pt_25 = _as_dict(_as_dict(pt_splits.get("holdout_2025")).get("PM2_MultiAgentGBDT"))
-    pt_26 = _as_dict(_as_dict(pt_splits.get("reg_shift_2026")).get("PM2_MultiAgentGBDT"))
-    pm2_25 = (
-        f"LL {_as_float(pt_25.get('logloss'), 0.1136):.4f}, "
-        f"PR-AUC {_as_float(pt_25.get('pr_auc'), 0.1338):.3f}, Ratio 1.10x"
-        if pt_25
-        else "LL 0.1136, PR-AUC 0.134, Ratio 1.10x"
-    )
-    pm2_26 = (
-        f"LL {_as_float(pt_26.get('logloss'), 0.1316):.4f}, "
-        f"PR-AUC {_as_float(pt_26.get('pr_auc'), 0.1138):.3f}, Ratio 1.02x"
-        if pt_26
-        else "LL 0.1316, PR-AUC 0.114, Ratio 1.02x"
+
+    def _fmt_pit(sp_name: str) -> str:
+        sd = _as_dict(pt_splits.get(sp_name))
+        pm2 = _as_dict(sd.get("PM2_MultiAgentGBDT"))
+        base = _as_dict(sd.get("BaseRate"))
+        if not pm2:
+            return "Run pit --all-cached"
+        pr_pm2 = _as_float(pm2.get("pr_auc"), 0.0)
+        pr_base = max(_as_float(base.get("pr_auc"), 1e-6), 1e-6)
+        return (
+            f"LL {_as_float(pm2.get('logloss'), 0.0):.4f}, "
+            f"PR-AUC {pr_pm2:.3f} ({pr_pm2 / pr_base:.2f}x base)"
+        )
+
+    cm_splits = _as_dict(_as_dict(pit_j.get("compound_choice")).get("splits"))
+
+    def _fmt_comp(sp_name: str) -> str:
+        sd = _as_dict(cm_splits.get(sp_name))
+        cm1 = _as_dict(sd.get("CM1_CompoundGBDT"))
+        cb0 = _as_dict(sd.get("CB0_CompoundRuleLogistic"))
+        if not cm1 or not cb0:
+            return "Run pit --all-cached"
+        dll = _as_float(cm1.get("logloss"), 0.0) - _as_float(cb0.get("logloss"), 0.0)
+        return (
+            f"LL {_as_float(cm1.get('logloss'), 0.0):.4f} ({dll:+.3f}), "
+            f"Top-1 {100.0 * _as_float(cm1.get('top1_accuracy'), 0.0):.1f}%"
+        )
+
+    ov_splits = _as_dict(
+        _as_dict(_read_json_dict(out_dir / "eval_overtake_all86.json").get("overtake")).get(
+            "splits"
+        )
     )
 
-    cm_splits = _as_dict(_as_dict(pit_j.get("compound")).get("splits"))
-    cm_25_all = _as_dict(cm_splits.get("holdout_2025"))
-    cm_26_all = _as_dict(cm_splits.get("reg_shift_2026"))
-    cm_25 = _as_dict(cm_25_all.get("CM1_CompoundGBDT"))
-    cm_26 = _as_dict(cm_26_all.get("CM1_CompoundGBDT"))
-    cm_25_cb = _as_dict(cm_25_all.get("CB0_CompoundRuleLogistic"))
-    cm_26_cb = _as_dict(cm_26_all.get("CB0_CompoundRuleLogistic"))
-    d25 = _as_float(cm_25.get("logloss"), 0.7366) - _as_float(cm_25_cb.get("logloss"), 1.0084)
-    d26 = _as_float(cm_26.get("logloss"), 0.8235) - _as_float(cm_26_cb.get("logloss"), 0.9826)
-    cm1_25 = (
-        f"LL {_as_float(cm_25.get('logloss'), 0.7366):.4f} ({d25:+.3f}), "
-        f"Top-1 {100.0 * _as_float(cm_25.get('top1_accuracy'), 0.692):.1f}%"
-        if cm_25 and cm_25_cb
-        else "LL 0.7366 (-0.272), Top-1 69.2%"
+    def _fmt_overtake(sp_name: str) -> str:
+        sd = _as_dict(ov_splits.get(sp_name))
+        pm = _as_dict(_as_dict(sd.get("pass_models")).get("OM1_OvertakeGBDT"))
+        dm = _as_dict(_as_dict(sd.get("delay_models")).get("DM1_TrafficDelayGBDT"))
+        bd = _as_dict(sd.get("boot_dm1_minus_db0"))
+        if not pm or not dm:
+            return "Run overtake --all-cached"
+        return (
+            f"ROC {_as_float(pm.get('roc_auc'), 0.0):.3f}, "
+            f"Delay MAE {_as_float(dm.get('mae'), 0.0):.3f}s "
+            f"({_as_float(bd.get('mae_diff'), 0.0):+.3f}s)"
+        )
+
+    sc_splits = _as_dict(
+        _as_dict(_read_json_dict(out_dir / "eval_sc_all86.json").get("sc")).get("splits")
     )
-    cm1_26 = (
-        f"LL {_as_float(cm_26.get('logloss'), 0.8235):.4f} ({d26:+.3f}), "
-        f"Top-1 {100.0 * _as_float(cm_26.get('top1_accuracy'), 0.644):.1f}%"
-        if cm_26 and cm_26_cb
-        else "LL 0.8235 (-0.159), Top-1 64.4%"
-    )
+
+    def _fmt_sc(sp_name: str) -> str:
+        models = _as_dict(_as_dict(sc_splits.get(sp_name)).get("models"))
+        scb1 = _as_dict(models.get("SCB1_SimpleLogistic"))
+        scm1 = _as_dict(models.get("SCM1_DynamicHazardGBDT"))
+        if not scb1 or not scm1:
+            return "Run sc --all-cached"
+        return (
+            f"SCB1 LL {_as_float(scb1.get('logloss'), 0.0):.4f} "
+            f"(GBDT {_as_float(scm1.get('logloss'), 0.0):.4f} rejected)"
+        )
 
     uc_splits = _as_dict(
         _as_dict(_read_json_dict(out_dir / "eval_undercut_all86.json").get("undercut")).get(
@@ -685,62 +734,63 @@ def _load_benchmark_cards(out_dir: Path) -> tuple[float, list[BenchmarkCardMetri
             "boot_um2_minus_ub0"
         )
     )
-    uc_26_um2 = _as_dict(
-        _as_dict(_as_dict(uc_splits.get("reg_shift_2026")).get("overall")).get("models")
+    uc_26_m = _as_dict(
+        _as_dict(
+            _as_dict(_as_dict(uc_splits.get("reg_shift_2026")).get("overall")).get("models")
+        ).get("UM2_Sim20Coupled")
     )
-    uc_26_m = _as_dict(uc_26_um2.get("UM2_Sim20Coupled"))
     uc_comb_um2 = _as_dict(
         _as_dict(
             _as_dict(_as_dict(uc_splits.get("combined_unseen")).get("overall")).get("models")
         ).get("UM2_Sim20Coupled")
     )
     sim20_25 = (
-        f"Wet Brier {_as_float(uc_25_wet.get('brier_diff'), -0.0803):+.3f} vs UB0; "
-        f"Comb Brier {_as_float(uc_comb_um2.get('brier'), 0.1819):.4f}"
+        f"Wet Brier {_as_float(uc_25_wet.get('brier_diff'), 0.0):+.3f} vs UB0; "
+        f"Comb Brier {_as_float(uc_comb_um2.get('brier'), 0.0):.4f}"
         if uc_25_wet and uc_comb_um2
-        else "Wet Brier -0.080 vs UB0; Comb Brier 0.1819"
+        else "Run undercut --all-cached"
     )
     sim20_26 = (
-        f"Best overall Brier {_as_float(uc_26_m.get('brier'), 0.1538):.4f}, "
-        f"Acc {100.0 * _as_float(uc_26_m.get('accuracy'), 0.791):.1f}%"
+        f"Overall Brier {_as_float(uc_26_m.get('brier'), 0.0):.4f}, "
+        f"Acc {100.0 * _as_float(uc_26_m.get('accuracy'), 0.0):.1f}%"
         if uc_26_m
-        else "Best overall Brier 0.1538, Acc 79.1%"
+        else "Run undercut --all-cached"
     )
 
     cards = [
         BenchmarkCardMetric(
             model_id="ML-1 Pace + ACI",
             task="H=+5 lap pace & 80% coverage (vs M1)",
-            split_2025="CRPS 0.417 (-0.064), Cov80 0.869",
-            split_2026="CRPS 0.599 (-0.104), Cov80 0.828",
+            split_2025=_fmt_hybrid(hyb_25),
+            split_2026=_fmt_hybrid(hyb_26),
             verdict="PASSED",
         ),
         BenchmarkCardMetric(
             model_id="ML-2A Pit Trigger (PM2)",
             task="Next-lap rival pit hazard (OOF Platt)",
-            split_2025=pm2_25,
-            split_2026=pm2_26,
+            split_2025=_fmt_pit("holdout_2025"),
+            split_2026=_fmt_pit("reg_shift_2026"),
             verdict="PASSED",
         ),
         BenchmarkCardMetric(
             model_id="ML-2B Next Compound (CM1)",
             task="Conditional dry compound (OOF Temp)",
-            split_2025=cm1_25,
-            split_2026=cm1_26,
+            split_2025=_fmt_comp("holdout_2025"),
+            split_2026=_fmt_comp("reg_shift_2026"),
             verdict="PASSED",
         ),
         BenchmarkCardMetric(
             model_id="ML-3 Overtake + Delay",
             task="Per-lap pass prob & blocked traffic delay",
-            split_2025="ROC 0.925, Delay MAE 0.445s (-0.022s)",
-            split_2026="ROC 0.877, Delay MAE 0.623s (-0.020s)",
+            split_2025=_fmt_overtake("holdout_2025"),
+            split_2026=_fmt_overtake("reg_shift_2026"),
             verdict="PASSED",
         ),
         BenchmarkCardMetric(
             model_id="ML-4 SC/VSC Hazard",
             task="Next-5-lap SC/VSC deployment (GBDT vs SCB1)",
-            split_2025="SCB1 LL 0.2605 (GBDT 0.2783 rejected)",
-            split_2026="SCB1 LL 0.1989 (GBDT Brier +0.0067)",
+            split_2025=_fmt_sc("holdout_2025"),
+            split_2026=_fmt_sc("reg_shift_2026"),
             verdict="NEGATIVE_REJECTED",
         ),
         BenchmarkCardMetric(

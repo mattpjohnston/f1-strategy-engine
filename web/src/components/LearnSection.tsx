@@ -5,13 +5,19 @@ import { tokens } from "../styles/tokens.stylex";
 
 const styles = stylex.create({
   section: {
+    maxWidth: "1440px",
+    margin: "0 auto",
+    padding: "24px 28px 48px",
     display: "flex",
     flexDirection: "column",
     gap: "14px",
+    "@media (max-width: 720px)": {
+      padding: "16px 16px 36px",
+    },
   },
   header: {
     padding: "16px 18px",
-    borderRadius: "10px",
+    borderRadius: "4px",
     borderWidth: "1px",
     borderStyle: "solid",
     borderColor: tokens.borderSubtle,
@@ -24,7 +30,9 @@ const styles = stylex.create({
   },
   h2: {
     margin: 0,
-    fontSize: "20px",
+    fontFamily: "var(--font-display)",
+    fontSize: "26px",
+    fontWeight: 800,
     color: tokens.textPrimary,
   },
   sub: {
@@ -34,7 +42,7 @@ const styles = stylex.create({
   },
   toggleBtn: {
     padding: "7px 12px",
-    borderRadius: "8px",
+    borderRadius: "3px",
     borderWidth: "1px",
     borderStyle: "solid",
     borderColor: tokens.borderStrong,
@@ -45,7 +53,7 @@ const styles = stylex.create({
     cursor: "pointer",
   },
   chapter: {
-    borderRadius: "10px",
+    borderRadius: "4px",
     borderWidth: "1px",
     borderStyle: "solid",
     borderColor: tokens.borderSubtle,

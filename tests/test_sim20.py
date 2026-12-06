@@ -6,6 +6,7 @@ import itertools
 import math
 from dataclasses import replace
 
+import numpy as np
 import pytest
 from pydantic import ValidationError
 
@@ -18,6 +19,7 @@ from f1strat.sim.sim20 import (
     SimModelBundle,
     SimRolloutSummary,
     TargetPitAction,
+    _fallback_overtake,
     build_sim_grid_at_lap,
     simulate_20car_rollouts,
     simulate_undercut_pair_probability,
@@ -684,3 +686,69 @@ def test_joint_1stop_vs_2stop_grid_respects_fia_rules_and_crn() -> None:
         top_k=12,
     )
     assert opts == opts_repeat
+
+
+def test_tyre_age_delta_sign_wet_exemption_and_no_alpha_outlier() -> None:
+    """Defender-older tyre_age_delta > 0 boosts pass prob, wet exempts dry rule, SC bounded."""
+    p_older_def, _ = _fallback_overtake(
+        gap_start=np.array([0.8]),
+        pace_delta=np.array([0.2]),
+        tyre_age_delta=np.array([12.0]),
+        circuit_rate=0.10,
+        in_drs_train=np.array([0.0]),
+    )
+    p_fresher_def, _ = _fallback_overtake(
+        gap_start=np.array([0.8]),
+        pace_delta=np.array([0.2]),
+        tyre_age_delta=np.array([-12.0]),
+        circuit_rate=0.10,
+        in_drs_train=np.array([0.0]),
+    )
+    assert float(p_older_def[0]) > float(p_fresher_def[0])
+
+    base_grid = _sample_grid()
+    wet_hist_grid = base_grid.model_copy(
+        update={
+            "total_laps": 45,
+            "decision_lap": 15,
+            "rainfall": 0,
+            "cars": [
+                car.model_copy(
+                    update={
+                        "lap_number": 15,
+                        "compound": "MEDIUM",
+                        "used_medium": True,
+                        "used_wet_ever": True,
+                    }
+                )
+                for car in base_grid.cars
+            ],
+        }
+    )
+    wet_opts = sweep_joint_strategy_grid(
+        wet_hist_grid,
+        driver_number=1,
+        stop1_laps=[25],
+        stop1_compounds=["MEDIUM"],
+        n_rollouts=60,
+        seed=7,
+    )
+    assert any(o.stop1_compound == "MEDIUM" and o.stop2_lap is None for o in wet_opts)
+
+    race = _build_synthetic_race(session_key=9210, total_laps=20, pit_plan={})
+    # Replace car 6's laps with slow SC-neutralized laps (is_clean=False) so it has no posterior.
+    patched_laps = [
+        (
+            replace(lp, lap_duration=135.0, is_clean=False, is_neutralized=True)
+            if lp.driver_number == 6
+            else lp
+        )
+        for lp in race.laps
+    ]
+    patched_race = RaceData(
+        spec=race.spec, total_laps=race.total_laps, laps=patched_laps, pits=race.pits
+    )
+    grid = build_sim_grid_at_lap(patched_race, _dummy_priors(), decision_lap=10, target_driver=1)
+    alphas = [c.alpha_mean for c in grid.cars]
+    med_a = float(np.median(alphas))
+    assert max(abs(a - med_a) for a in alphas) <= 8.5

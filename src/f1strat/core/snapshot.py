@@ -14,6 +14,51 @@ SNAPSHOT_SCHEMA_VERSION = "0.1.0"
 TrackStatus = Literal["GREEN", "VSC", "SC", "RED"]
 
 
+def classify_track_status_event(
+    message: str,
+    flag: str = "",
+    current: TrackStatus = "GREEN",
+    allow_sc_in_lap: bool = True,
+) -> TrackStatus | None:
+    """Classify an FIA race-control event into a new TrackStatus transition, if any."""
+    flag_u = flag.strip().upper()
+    msg_u = message.strip().upper()
+
+    is_red_deployment = (
+        "INFRINGEMENT" not in msg_u
+        and "NOTED" not in msg_u
+        and "UNDER INVESTIGATION" not in msg_u
+        and (flag_u == "RED" or msg_u == "RED FLAG" or msg_u.startswith("RED FLAG"))
+    )
+    if is_red_deployment:
+        return "RED" if current != "RED" else None
+
+    if "VIRTUAL SAFETY CAR DEPLOYED" in msg_u and current == "GREEN":
+        return "VSC"
+
+    if "SAFETY CAR DEPLOYED" in msg_u and "VIRTUAL" not in msg_u and current in ("GREEN", "VSC"):
+        return "SC"
+
+    if current == "RED":
+        if "SESSION STARTED" in msg_u or "GREEN LIGHT" in msg_u:
+            return "GREEN"
+        return None
+
+    if current == "VSC":
+        if "VIRTUAL SAFETY CAR ENDING" in msg_u or "TRACK CLEAR" in msg_u or "GREEN LIGHT" in msg_u:
+            return "GREEN"
+        return None
+
+    if current == "SC":
+        if "TRACK CLEAR" in msg_u or "GREEN LIGHT" in msg_u:
+            return "GREEN"
+        if allow_sc_in_lap and "SAFETY CAR IN THIS LAP" in msg_u and "VIRTUAL" not in msg_u:
+            return "GREEN"
+        return None
+
+    return None
+
+
 class CarSnapshot(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -63,24 +108,33 @@ class RaceSnapshot(BaseModel):
 def compute_pit_corrected_positions(
     cars: list[tuple[int, int, float, int, float]],
     pit_loss_s: float,
+    ref_lap_s: float = 90.0,
 ) -> dict[int, int]:
     """Rank cars by virtual race time adjusted for remaining pit stops and penalties.
 
     Each input tuple is (driver_number, lap_number, finish_ts, stops_completed, unserved_penalty_s).
     Cars with fewer stops than the highest stop count among lead-lap runners receive
     `(target_stops - stops_completed) * pit_loss_s` virtual time, plus any unserved time penalty.
+    Cars straddling the `max_lap` boundary (within one reference lap of the leader) are compared
+    on the same time axis so P1's crossing does not artificially lock out pitted trailers.
     """
     if not cars:
         return {}
+    safe_ref_lap = max(ref_lap_s, 30.0)
     max_lap = max(c[1] for c in cars)
+    lead_cars = [c for c in cars if c[1] == max_lap]
+    leader_fin_ts = min(c[2] for c in lead_cars)
     lead_lap_stops = [c[3] for c in cars if c[1] >= max_lap - 1]
     target_stops = max(lead_lap_stops) if lead_lap_stops else max(c[3] for c in cars)
 
     scored: list[tuple[int, float, int]] = []
     for dn, ln, fin_ts, stops, pen_s in cars:
         extra_stops = max(0, target_stops - stops)
-        virtual_ts = fin_ts + extra_stops * pit_loss_s + pen_s
-        scored.append((-ln, virtual_ts, dn))
+        lap_deficit = max(0, max_lap - ln)
+        virtual_ts = fin_ts + lap_deficit * safe_ref_lap + extra_stops * pit_loss_s + pen_s
+        is_straddling_lead = lap_deficit == 1 and (fin_ts + safe_ref_lap * 1.05) >= leader_fin_ts
+        lap_bucket = 0 if (lap_deficit == 0 or is_straddling_lead) else lap_deficit
+        scored.append((lap_bucket, virtual_ts, dn))
 
-    scored.sort(key=lambda x: (x[0], x[1]))
+    scored.sort(key=lambda x: (x[0], x[1], x[2]))
     return {dn: rank for rank, (_, _, dn) in enumerate(scored, start=1)}

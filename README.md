@@ -14,25 +14,25 @@ The `f1strat` library keeps a strictly acyclic, one-level domain package layout 
 - `crates/f1strat-sim-core/` is a single dual-target Rust crate compiling both to native Python via `PyO3` + `maturin` (`--features python`) and to WebAssembly via `wasm-bindgen` (`--features wasm`, ChaCha8 CRN with zero OS entropy) for off-thread Web Worker simulation in the browser.
 - `src/f1strat/eval/` holds the unified offline benchmark CLI (`python -m f1strat.eval`) and derived static replay bundle exporter (`export.py`, attaching `sim_grid` for live browser WASM simulation).
 - `src/f1strat/server/` holds the **Litestar + Granian** HTTP & WebSocket streaming replay server (`/api/health`, `/api/races`, `/api/replay/{session_key}/lap/{lap}`, `/ws/replay/{session_key}`).
-- `web/` holds the **TanStack Start (`2.0-rc`) + Solid 2.0 + StyleX + Three.js `WebGPURenderer` (TSL)** frontend targeting Cloudflare Workers (`wrangler.jsonc`), complete with Broadcast vs Race Engineer views, Pit-Wall Strategy Briefs, 3-step guided race walkthroughs, live Rust/WASM 20-car Monte Carlo sandbox (`sim.worker.ts`), joint 1-stop vs 2-stop table, hard epistemic wall separating scored vs simulated outputs, native `popover="auto"` glossary tooltips, and the 5-chapter **Learn: How it works** guide.
+- `web/` holds the standalone **Apex Wall** UI built with **TanStack Start (`2.0-rc`) + Solid 2.0 + StyleX + Three.js `WebGPURenderer` (TSL) + GSAP ScrollTrigger + native CSS Scroll-Driven Animations** targeting Cloudflare Workers (`wrangler.jsonc`), complete with kinetic circuit hero, Broadcast vs Race Engineer views, Pit-Wall Strategy Briefs, 3-step guided race walkthroughs, live Rust/WASM 20-car Monte Carlo sandbox (`sim.worker.ts`), joint 1-stop vs 2-stop table, hard epistemic wall separating scored vs simulated outputs, native `popover="auto"` glossary tooltips, and the 5-chapter **Learn: How it works** guide.
 - `docs/` holds [portfolio-case-study.md](docs/portfolio-case-study.md) and [mattpjohnston-dropin.md](docs/mattpjohnston-dropin.md).
 
 ## Measured 86-race out-of-sample benchmark & Rust speedup
 
 Models fit strictly on 40 cached 2023 to 2024 training races and evaluate out of sample on 24 unseen 2025 races and 22 unseen 2026 regulation-shift races:
 
-- **Coupled ML Python (`1,000` rollouts x 46 laps on Sakhir):** `1,280.2 ms` median (`1,157.2 ms` baseline prior export).
-- **Analytic Python NumPy vs Rust PyO3 (`1,000` rollouts x 46 laps):** Rust `61.76 ms` vs NumPy `111.03 ms` (`1.8x` speedup; ~20x faster than ML-coupled Python).
-- **Browser Rust/WASM (`f1strat_sim_core_bg.wasm`, `117.90 KB` gzipped):** Computes full CRN pit-window sweep + 5-way sensitivity decomposition + joint 1-stop vs 2-stop rankings inside a Web Worker on demand (`~825 ms` measured for the multi-sweep 400-rollout grid inside headless Chromium).
+- **Coupled ML Python (`1,000` rollouts x 46 laps on Sakhir):** `1,729.4 ms` median across 3 trials.
+- **Analytic Python NumPy vs Rust PyO3 (`1,000` rollouts x 46 laps):** Rust `62.39 ms` vs NumPy `108.57 ms` (`1.74x` speedup; ~28x faster than ML-coupled Python).
+- **Browser Rust/WASM (`f1strat_sim_core_bg.wasm`, `118.11 KB` gzipped):** Computes full CRN pit-window sweep + 5-way sensitivity decomposition + joint 1-stop vs 2-stop rankings inside a Web Worker on demand.
 
 | Component | Task | Unseen 2025 (24 races) | Reg-shift 2026 (22 races) | Verdict |
 | --- | --- | --- | --- | --- |
-| `ML-1` Pace + Online ACI | H=+5 lap pace and 80% coverage vs `M1-v2` | CRPS `0.417` (`-0.064`), Cov80 `0.869` | CRPS `0.599` (`-0.104`), Cov80 `0.828` | Passed |
-| `ML-2A` Pit Trigger (`PM2`) | Next-lap rival pit hazard (OOF Platt) | LL `0.1136`, PR-AUC `0.134`, Ratio `1.10x` | LL `0.1316`, PR-AUC `0.114`, Ratio `1.02x` | Passed |
-| `ML-2B` Next Compound (`CM1`) | Conditional dry compound (OOF Temp) | LL `0.7366` (`-0.272`), Top-1 `69.2%` | LL `0.8235` (`-0.159`), Top-1 `64.4%` | Passed |
-| `ML-3` Overtake + Delay | Per-lap pass prob and blocked traffic delay | ROC `0.925`, Delay MAE `0.445s` (`-0.022s`) | ROC `0.877`, Delay MAE `0.623s` (`-0.020s`) | Passed |
-| `ML-4` SC/VSC Hazard | Next-5-lap SC/VSC deployment (`GBDT` vs `SCB1`) | `SCB1` LL `0.2605` (`GBDT` `0.2783` rejected) | `SCB1` LL `0.1989` (`GBDT` Brier `+0.0067`) | Negative / rejected |
-| `Sim20` Undercut (`UM2`) | Coupled 20-car undercut win probability | Wet Brier `-0.080` vs `UB0`; Comb Brier `0.1819` | Best overall Brier `0.1538`, Acc `79.1%` | Conditional |
+| `ML-1` Pace + Online ACI | H=+5 lap pace and 80% coverage vs `M1-v2` | CRPS `0.443` (`-0.032`), Cov80 `0.873` | CRPS `0.724` (`-0.027`), Cov80 `0.810` | Passed |
+| `ML-2A` Pit Trigger (`PM2`) | Next-lap rival pit hazard (OOF Platt) | LL `0.1144`, PR-AUC `0.129` (`4.35x` base) | LL `0.1321`, PR-AUC `0.113` (`3.37x` base) | Passed |
+| `ML-2B` Next Compound (`CM1`) | Conditional dry compound (OOF Temp) | LL `0.7320` (`-0.215`), Top-1 `69.7%` | LL `0.8170` (`-0.128`), Top-1 `62.5%` | Passed |
+| `ML-3` Overtake + Delay | Per-lap pass prob and blocked traffic delay | ROC `0.913`, Delay MAE `0.631s` (`-0.008s`) | ROC `0.871`, Delay MAE `1.426s` (`+0.080s`) | Passed (pass model); weak 2026 delay |
+| `ML-4` SC/VSC Hazard | Next-5-lap SC/VSC deployment (`GBDT` vs `SCB1`) | `SCB1` LL `0.2677` (`GBDT` `0.3029` rejected) | `SCB1` LL `0.2030` (`GBDT` `0.2349` rejected) | Negative / rejected |
+| `Sim20` Undercut (`UM2`) | Coupled 20-car undercut win probability | Wet Brier `-0.089` vs `UB0`; Comb Brier `0.2581` | Overall Brier `0.2070`, Acc `71.6%` | Conditional (`UM1_Cal` beats `UB0` on wet; `UM2` lags on short dry windows) |
 
 ## Reproduce locally
 

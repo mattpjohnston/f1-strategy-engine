@@ -25,8 +25,8 @@ OpenF1 JSON / live feed -> Pydantic v2 edge validation -> StrategyEngine(RaceEve
 Key layers across Python, Rust, and Solid 2.0:
 
 - **Team-clustered Bayesian state-space filter (`M1-v2`, `pace_bayes.py`):** Tracks per-driver baseline pace and tyre degradation slope online with forgetting weights, traffic observation noise down-weighting, and exponential teammate shrinkage.
-- **Hybrid residual ML + Delayed-Feedback Online ACI (`ML-1`, `pace_hybrid.py`):** Learns structured out-of-sample pace residuals and adapts 80% conformal intervals symmetrically online under 2026 regulation shifts and wet tracks.
-- **Dual-target Rust 20-car Monte Carlo core (`crates/f1strat-sim-core`):** Evolves all 20 cars simultaneously under Common Random Numbers (`ChaCha8Rng`), compiled to native Python (`PyO3` `61.76 ms` median per 1,000 46-lap rollouts) and browser WebAssembly (`117.90 KB` gzipped) running off-thread inside a Web Worker.
+- **Hybrid residual ML + Delayed-Feedback Online ACI (`ML-1`, `pace_hybrid.py`):** Learns out-of-sample pace residuals and adapts asymmetric `(q_lo, q_hi)` 80% conformal intervals online under 2026 regulation shifts and wet tracks.
+- **Dual-target Rust 20-car Monte Carlo core (`crates/f1strat-sim-core`):** Evolves all 20 cars simultaneously under Common Random Numbers (`ChaCha8Rng`), compiled to native Python (`PyO3` `62.39 ms` median per 1,000 46-lap rollouts) and browser WebAssembly (`118.11 KB` gzipped) running off-thread inside a Web Worker.
 - **Litestar + Granian Replay Server (`server/app.py`):** Streams strictly causal `RaceSnapshot` frames over `/api/replay/{session_key}/lap/{lap}` and `/ws/replay/{session_key}` on a Rust ASGI runtime.
 - **TanStack Start + Solid 2.0 + StyleX + Three.js `WebGPURenderer` (TSL) Frontend (`web/`):** Fine-grained reactive UI deployed to Cloudflare Workers (`@cloudflare/vite-plugin`), featuring WebGPU + TSL holographic shaders (with automatic WebGL 2 and 2D fallback) paired with a live in-browser Rust/WASM pit-wall sandbox.
 
@@ -36,22 +36,22 @@ Measured across 40 training races (2023 to 2024), 24 unseen 2025 holdout races, 
 
 | Component | Task | Unseen 2025 (24 races) | Reg-shift 2026 (22 races) | Outcome |
 | --- | --- | --- | --- | --- |
-| `ML-1` Pace + ACI | H=+5 pace CRPS & 80% coverage vs `M1` | CRPS `0.417` (`-0.064`), Cov80 `0.869` | CRPS `0.599` (`-0.104`), Cov80 `0.828` | Passed |
-| `ML-2A` Pit Trigger (`PM2`) | Next-lap rival pit hazard (OOF Platt) | LL `0.1136`, PR-AUC `0.134`, Ratio `1.10x` | LL `0.1316`, PR-AUC `0.114`, Ratio `1.02x` | Passed |
-| `ML-2B` Compound (`CM1`) | Conditional dry compound (OOF Temp) | LL `0.7366` (`-0.272`), Top-1 `69.2%` | LL `0.8235` (`-0.159`), Top-1 `64.4%` | Passed |
-| `ML-3` Overtake + Delay | Pass prob ROC-AUC & blocked delay MAE | ROC `0.925`, Delay MAE `0.445s` (`-0.022s`) | ROC `0.877`, Delay MAE `0.623s` (`-0.020s`) | Passed |
-| `ML-4` SC/VSC Hazard | Next-5-lap SC/VSC (`GBDT` vs `SCB1`) | `SCB1` LL `0.2605` (`GBDT` `0.2783` rejected) | `SCB1` LL `0.1989` (`GBDT` Brier `+0.0067`) | Negative (GBDT rejected) |
-| `Sim20` Undercut (`UM2`) | Coupled 20-car undercut win probability | Wet Brier `-0.080` vs `UB0`; Comb Brier `0.1819` | Best overall Brier `0.1538`, Acc `79.1%` | Conditional |
+| `ML-1` Pace + ACI | H=+5 pace CRPS & 80% coverage vs `M1` | CRPS `0.443` (`-0.032`), Cov80 `0.873` | CRPS `0.724` (`-0.027`), Cov80 `0.810` | Passed |
+| `ML-2A` Pit Trigger (`PM2`) | Next-lap rival pit hazard (OOF Platt) | LL `0.1144`, PR-AUC `0.129` (`4.35x` base) | LL `0.1321`, PR-AUC `0.113` (`3.37x` base) | Passed |
+| `ML-2B` Compound (`CM1`) | Conditional dry compound (OOF Temp) | LL `0.7320` (`-0.215`), Top-1 `69.7%` | LL `0.8170` (`-0.128`), Top-1 `62.5%` | Passed |
+| `ML-3` Overtake + Delay | Pass prob ROC-AUC & blocked delay MAE | ROC `0.913`, Delay MAE `0.631s` (`-0.008s`) | ROC `0.871`, Delay MAE `1.426s` (`+0.080s`) | Passed (pass prob); weak 2026 delay |
+| `ML-4` SC/VSC Hazard | Next-5-lap SC/VSC (`GBDT` vs `SCB1`) | `SCB1` LL `0.2677` (`GBDT` `0.3029` rejected) | `SCB1` LL `0.2030` (`GBDT` `0.2349` rejected) | Negative (GBDT rejected) |
+| `Sim20` Undercut (`UM2`) | Coupled 20-car undercut win probability | Wet Brier `-0.089` vs `UB0`; Comb Brier `0.2581` | Overall Brier `0.2070`, Acc `71.6%` | Conditional (`UM1_Cal` beats `UB0` on wet; `UM2` lags on short dry windows) |
 
-Keeping `ML-4` as an explicit negative result was deliberate: Safety Car triggers are dominated by rare crashes and retirements that macro lap features only weakly anticipate. Rejecting an overfit GBDT in favor of a shrinkage circuit baseline improved holdout calibration.
+Keeping `ML-4` as an explicit negative result was deliberate: Safety Car triggers are dominated by rare crashes and retirements that macro lap features only weakly anticipate. Rejecting an overfit GBDT in favor of a shrinkage circuit baseline improved holdout calibration. Similarly, reporting `UM2` and 2026 `DM1` unclipped delay honestly shows where a 20-car Monte Carlo rollout adds value versus a simpler calibrated analytical baseline (`UM1_CausalPhysicsCalibrated`).
 
 ## 4. Four interactive case studies and first-principles learning
 
 Featured races exported with causal 20-car `sim_grid` snapshots for live Rust/WASM simulation:
 
-- **2025 Bahrain GP (`case_2025_sakhir.json`, `695.0 KB`):** Dry undercut battle for Piastri (`H=+5 MAE 0.367s`, `Cov80 0.971`), causal 5s Norris false-start penalty tracking, and joint 2-stop rankings.
-- **2025 British GP (`case_2025_silverstone.json`, `572.5 KB`):** Wet-to-dry crossover timing for Norris (`H=+5 MAE 1.096s`, `Cov80 0.588`) showing ACI conformal interval adaptation on intermediate tyres.
-- **2026 Madrid GP (`case_2026_madring.json`, `762.2 KB`):** Unseen circuit under 2026 rules for Antonelli (`H=+5 MAE 0.594s`, `Cov80 0.860`).
-- **2026 Mexico City GP (`case_2026_mexico_city.json`, `934.0 KB`):** High-altitude Verstappen strategy with late Safety Cars (`H=+5 MAE 0.177s`, `Cov80 1.000`).
+- **2025 Bahrain GP (`case_2025_sakhir.json`, `694.3 KB`):** Dry undercut battle for Piastri (`H=+5 MAE 0.380s`, `Cov80 0.971`), causal 5s Norris false-start penalty tracking, and joint 2-stop rankings (`best=L14`, `E[pts]=22.52`).
+- **2025 British GP (`case_2025_silverstone.json`, `572.1 KB`):** Wet-to-dry crossover timing for Norris (`H=+5 MAE 1.059s`, `Cov80 0.684`) showing asymmetric ACI interval adaptation on intermediate tyres (`best=L41`, `E[pts]=24.81`).
+- **2026 Madrid GP (`case_2026_madring.json`, `762.4 KB`):** Unseen circuit under 2026 rules for Antonelli (`H=+5 MAE 0.635s`, `Cov80 0.864`, `best=L18`, `E[pts]=15.87`).
+- **2026 Mexico City GP (`case_2026_mexico_city.json`, `933.5 KB`):** High-altitude Verstappen strategy with late Safety Cars (`H=+5 MAE 0.192s`, `Cov80 1.000`, `best=L30`, `E[pts]=24.82`).
 
 A dedicated 5-chapter **Learn: How it works** tab explains causality, Bayesian filtering, Online Conformal Inference, Common Random Numbers, and honest negative benchmark checks using live race data.

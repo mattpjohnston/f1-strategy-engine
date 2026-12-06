@@ -22,7 +22,7 @@ const styles = stylex.create({
   box: {
     marginTop: "16px",
     padding: "16px",
-    borderRadius: "10px",
+    borderRadius: "4px",
     borderWidth: "1px",
     borderStyle: "dashed",
     borderColor: tokens.accentCyan,

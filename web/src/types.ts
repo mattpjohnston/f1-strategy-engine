@@ -154,6 +154,7 @@ export interface SimCarInitialState {
   used_soft: boolean;
   used_medium: boolean;
   used_hard: boolean;
+  used_wet_ever?: boolean;
   start_compound: string;
   alpha_mean: number;
   alpha_std: number;

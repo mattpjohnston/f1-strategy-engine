@@ -8,6 +8,7 @@ from typing import Literal
 SplitName = Literal["train_2024", "holdout_2025", "reg_shift_2026"]
 Compound = Literal["SOFT", "MEDIUM", "HARD", "INTERMEDIATE", "WET", "UNKNOWN"]
 DRY_COMPOUNDS: frozenset[str] = frozenset({"SOFT", "MEDIUM", "HARD"})
+WET_COMPOUNDS: frozenset[str] = frozenset({"INTERMEDIATE", "WET"})
 
 
 @dataclass(frozen=True)

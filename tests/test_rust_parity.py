@@ -18,7 +18,7 @@ from f1strat.sim.rust_accel import (
     sweep_joint_rust,
     sweep_pit_window_rust,
 )
-from f1strat.sim.sim20 import simulate_20car_rollouts
+from f1strat.sim.sim20 import simulate_20car_rollouts, sweep_pit_window_regret
 
 
 def _sample_20car_grid() -> SimInitialGrid:
@@ -119,3 +119,62 @@ def test_rust_matches_python_sim20_distribution_and_beats_latency_budget() -> No
     )
     assert len(joint) > 0
     assert not any(o.stop2_lap is None and o.stop1_compound == "MEDIUM" for o in joint)
+
+
+@pytest.mark.skipif(not is_rust_available(), reason="Optional Rust PyO3 wheel not built in CI")
+def test_multistint_rust_python_parity_and_sensitivity_crn_alignment() -> None:
+    """Multi-stint Python fallback and Rust agree closely and sensitivity compares equal N."""
+    base = _sample_20car_grid()
+    multistint_cars = [
+        car.model_copy(
+            update={
+                "compound": "MEDIUM" if idx % 2 == 0 else "HARD",
+                "start_compound": "SOFT",
+                "tyre_age": 6 + (idx % 4),
+                "stint_number": 2,
+                "stops_completed": 1,
+                "used_soft": True,
+                "used_medium": idx % 2 == 0,
+                "used_hard": idx % 2 == 1,
+                "last_pit_lap": 5,
+            }
+        )
+        for idx, car in enumerate(base.cars)
+    ]
+    grid = base.model_copy(update={"cars": multistint_cars, "sc_base_per_lap": 0.025})
+    action = TargetPitAction(driver_number=2, pit_lap=20, next_compound="HARD")
+
+    py_summary = simulate_20car_rollouts(
+        grid, action, models=SimModelBundle(), n_rollouts=1000, seed=77
+    )
+    rs_summary = simulate_action_rust(grid, action, n_rollouts=1000, seed=77)
+    assert abs(rs_summary.expected_finish_pos - py_summary.expected_finish_pos) < 0.5
+    assert abs(rs_summary.expected_points - py_summary.expected_points) < 1.2
+
+    py_curve = sweep_pit_window_regret(
+        grid,
+        driver_number=2,
+        candidate_pit_laps=[15, 20, 25],
+        next_compound="HARD",
+        actual_pit_lap=20,
+        n_rollouts=600,
+        seed=42,
+        include_sensitivity=True,
+    )
+    rs_curve = sweep_pit_window_rust(
+        grid,
+        driver_number=2,
+        candidate_pit_laps=[15, 20, 25],
+        next_compound="HARD",
+        actual_pit_lap=20,
+        n_rollouts=600,
+        seed=42,
+        include_sensitivity=True,
+    )
+    for curve in (py_curve, rs_curve):
+        by_name = {s.perturbation: s for s in curve.sensitivity}
+        assert len(by_name) == 5
+        assert (
+            by_name["new_compound_0.25s_faster"].best_expected_points
+            >= by_name["new_compound_0.25s_slower"].best_expected_points
+        )

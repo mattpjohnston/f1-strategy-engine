@@ -18,11 +18,12 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from threadpoolctl import threadpool_limits
 
-from f1strat.core.types import DRY_COMPOUNDS, RaceData
+from f1strat.core.types import DRY_COMPOUNDS, WET_COMPOUNDS, RaceData
 from f1strat.metrics import (
     brier_score,
     cluster_bootstrap_binary_diff,
     cluster_bootstrap_multiclass_diff,
+    ece_score,
     log_loss_score,
     multiclass_loss_vectors,
 )
@@ -147,6 +148,7 @@ class PitPolicyFeatures(BaseModel):
     field_medium_pit_share: float = Field(
         default=DEFAULT_FIELD_MEDIUM_PIT_SHARE, ge=0.0, le=1.0, allow_inf_nan=False
     )
+    used_wet_compound_ever: float = Field(default=0.0, ge=0.0, le=1.0, allow_inf_nan=False)
 
     def to_simple_array(self) -> np.ndarray:
         """Return feature vector ordered by SIMPLE_FEATURES."""
@@ -308,17 +310,21 @@ def build_pit_hazard_dataset(
     rows: list[PitHazardRow] = []
 
     for race in races:
-        m1 = HierarchicalOnlineForecaster(priors, use_cross_car_pooling=True)
+        m1 = HierarchicalOnlineForecaster(priors, pooling_mode="team_adaptive")
         m1.reset(race.circuit)
         sorted_laps = sorted(race.laps, key=lambda x: (x.finish_ts, x.driver_number))
         by_dl = {(lp.driver_number, lp.lap_number): lp for lp in sorted_laps}
+        pits_by_dl = {(p.driver_number, p.lap_number): p for p in race.pits}
+        sorted_pits = sorted(race.pits, key=lambda p: (p.pit_ts, p.driver_number))
+        pit_cursor = 0
         pit_lane_est = priors.pit_lane_median_by_circuit.get(
             race.circuit, priors.pit_lane_global_median
         )
         race_label = f"{race.spec.year}_{race.spec.circuit}"
 
-        # Strictly causal running trackers updated ONLY as laps finish (finish_ts order).
+        # Strictly causal running trackers updated ONLY as laps/pits finish (<= lp.finish_ts).
         dry_comps_used: dict[int, set[str]] = {}
+        used_wet_drivers: set[int] = set()
         stuck_laps: dict[int, int] = {}
         last_durs: dict[int, dict[int, float]] = {}
         last_pit_lap: dict[int, int] = {}
@@ -335,11 +341,21 @@ def build_pit_hazard_dataset(
             m1.observe(lp)
             dn = lp.driver_number
             team_by_driver[dn] = lp.team_name
+
+            while pit_cursor < len(sorted_pits) and sorted_pits[pit_cursor].pit_ts <= lp.finish_ts:
+                prec = sorted_pits[pit_cursor]
+                pit_cursor += 1
+                if prec.lap_number > last_pit_lap.get(prec.driver_number, -99):
+                    last_pit_lap[prec.driver_number] = prec.lap_number
+                pitted_drivers.add(prec.driver_number)
+
             if dn not in start_comp_by_driver and lp.stint_number == 1:
                 start_comp_by_driver[dn] = lp.compound
             if lp.compound in DRY_COMPOUNDS:
                 dry_comps_used.setdefault(dn, set()).add(lp.compound)
-            if lp.is_pit_in:
+            elif lp.compound in WET_COMPOUNDS:
+                used_wet_drivers.add(dn)
+            if lp.is_pit_in and lp.lap_number > last_pit_lap.get(dn, -99):
                 last_pit_lap[dn] = lp.lap_number
                 pitted_drivers.add(dn)
             if lp.stint_number > 1 and (dn, lp.stint_number) not in counted_pit_stints:
@@ -370,9 +386,14 @@ def build_pit_hazard_dataset(
 
             next_compound: str | None = None
             if y_target == 1:
-                out_lp = by_dl.get((dn, lp.lap_number + 2))
-                if out_lp is not None and out_lp.compound in DRY_COMPOUNDS:
-                    next_compound = out_lp.compound
+                pit_rec = pits_by_dl.get((dn, next_lp.lap_number))
+                if pit_rec is not None and pit_rec.compound_after != "UNKNOWN":
+                    if pit_rec.compound_after in DRY_COMPOUNDS:
+                        next_compound = pit_rec.compound_after
+                else:
+                    out_lp = by_dl.get((dn, lp.lap_number + 2))
+                    if out_lp is not None and out_lp.compound in DRY_COMPOUNDS:
+                        next_compound = out_lp.compound
 
             post = m1.posterior(dn)
             m1_slope = float(post[0][1]) if post is not None else 0.06
@@ -396,23 +417,28 @@ def build_pit_hazard_dataset(
                 field_hard_share = DEFAULT_FIELD_HARD_PIT_SHARE
                 field_medium_share = DEFAULT_FIELD_MEDIUM_PIT_SHARE
 
-            # Strictly causal neighbor lookup from lap t-1 (already finished before lp.finish_ts).
-            prev_order = finishes_by_lap.get(lp.lap_number - 1, [])
+            # Strictly causal gap behind from lap t-1 and pre-pit neighbor order from lap t-2.
+            prev_order = sorted(finishes_by_lap.get(lp.lap_number - 1, []))
             gap_behind_prev = 15.0
+            for idx, (pts, odn) in enumerate(prev_order):
+                if odn == dn:
+                    if idx + 1 < len(prev_order):
+                        behind_ts, _ = prev_order[idx + 1]
+                        gap_behind_prev = float(min(max(behind_ts - pts, 0.0), 15.0))
+                    break
+
+            pre_order = sorted(finishes_by_lap.get(lp.lap_number - 2, [])) or prev_order
             rival_ahead_pitted = 0.0
             rival_behind_pitted = 0.0
-            for idx, (pts, odn) in enumerate(prev_order):
+            for idx, (pts, odn) in enumerate(pre_order):
                 if odn != dn:
                     continue
                 if idx > 0:
-                    _, ahead_dn = prev_order[idx - 1]
+                    _, ahead_dn = pre_order[idx - 1]
                     if lp.lap_number - last_pit_lap.get(ahead_dn, -99) <= 1:
                         rival_ahead_pitted = 1.0
-                if idx + 1 < len(prev_order):
-                    behind_ts, _ = prev_order[idx + 1]
-                    gap_behind_prev = float(min(max(behind_ts - pts, 0.0), 15.0))
-                for j in range(idx + 1, len(prev_order)):
-                    b_ts, b_dn = prev_order[j]
+                for j in range(idx + 1, len(pre_order)):
+                    b_ts, b_dn = pre_order[j]
                     if b_ts - pts > 4.5:
                         break
                     if lp.lap_number - last_pit_lap.get(b_dn, -99) <= 1:
@@ -492,6 +518,7 @@ def build_pit_hazard_dataset(
                 used_hard=used_hard,
                 field_hard_pit_share=field_hard_share,
                 field_medium_pit_share=field_medium_share,
+                used_wet_compound_ever=1.0 if dn in used_wet_drivers else 0.0,
             )
 
             rows.append(
@@ -538,6 +565,7 @@ def _apply_two_compound_rule(
     """Enforce FIA dry two-compound rule when pitting late in dry conditions."""
     if (
         features.used_two_dry_compounds > 0.0
+        or features.used_wet_compound_ever > 0.0
         or features.laps_remaining > TWO_COMPOUND_FINAL_STOP_LAPS
         or features.is_wet_compound > 0.0
         or features.rainfall > 0.0
@@ -678,7 +706,11 @@ def _apply_temperature_scaling(probs: np.ndarray, temperature: float) -> np.ndar
     return np.asarray(exp_p / np.maximum(row_sums, 1e-12), dtype=float)
 
 
-def _fit_pit_platt_calibrator(train_rows: list[PitHazardRow]) -> tuple[float, float]:
+def _fit_pit_platt_calibrator(
+    train_rows: list[PitHazardRow],
+    *,
+    use_own_only: bool = False,
+) -> tuple[float, float]:
     """Fit grouped out-of-fold Platt (scale, bias) strictly on training races."""
     groups = np.array([r.race_label for r in train_rows])
     unique_races = np.unique(groups)
@@ -686,14 +718,14 @@ def _fit_pit_platt_calibrator(train_rows: list[PitHazardRow]) -> tuple[float, fl
     if unique_races.size < 3 or int(np.sum(y_tr)) < 20:
         return (1.0, 0.0)
 
-    x_tr_full = np.vstack([r.full_x for r in train_rows])
+    x_tr = np.vstack([r.own_x if use_own_only else r.full_x for r in train_rows])
     n_splits = min(5, int(unique_races.size))
     gkf = GroupKFold(n_splits=n_splits)
     oof_probs = np.empty(len(y_tr), dtype=float)
     valid_mask = np.zeros(len(y_tr), dtype=bool)
     pit_min_leaf = min(40, max(5, len(y_tr) // 10))
 
-    for tr_idx, va_idx in gkf.split(x_tr_full, y_tr, groups):
+    for tr_idx, va_idx in gkf.split(x_tr, y_tr, groups):
         if np.unique(y_tr[tr_idx]).size < 2:
             continue
         fold_clf = HistGradientBoostingClassifier(
@@ -704,8 +736,8 @@ def _fit_pit_platt_calibrator(train_rows: list[PitHazardRow]) -> tuple[float, fl
             l2_regularization=3.0,
             random_state=42,
         )
-        fold_clf.fit(x_tr_full[tr_idx], y_tr[tr_idx])
-        oof_probs[va_idx] = fold_clf.predict_proba(x_tr_full[va_idx])[:, 1]
+        fold_clf.fit(x_tr[tr_idx], y_tr[tr_idx])
+        oof_probs[va_idx] = fold_clf.predict_proba(x_tr[va_idx])[:, 1]
         valid_mask[va_idx] = True
 
     if int(np.sum(valid_mask)) < 50 or np.unique(y_tr[valid_mask]).size < 2:
@@ -726,7 +758,11 @@ def _fit_pit_platt_calibrator(train_rows: list[PitHazardRow]) -> tuple[float, fl
     return (scale, bias)
 
 
-def _fit_compound_temperature_calibrator(train_rows: list[PitHazardRow]) -> float:
+def _fit_compound_temperature_calibrator(
+    train_rows: list[PitHazardRow],
+    *,
+    use_baseline: bool = False,
+) -> float:
     """Fit grouped out-of-fold scalar temperature strictly on dry pit training rows."""
     dry_pits = _filter_dry_pit_rows(train_rows)
     if len(dry_pits) < 30:
@@ -741,6 +777,8 @@ def _fit_compound_temperature_calibrator(train_rows: list[PitHazardRow]) -> floa
         return 1.0
 
     x_comp = np.vstack([r.compound_x for r in dry_pits])
+    if use_baseline:
+        x_comp = x_comp[:, _COMPOUND_BASELINE_IDX]
     n_splits = min(5, int(unique_races.size))
     gkf = GroupKFold(n_splits=n_splits)
     oof_probs = np.empty((len(y_comp), len(DRY_COMPOUND_CLASSES)), dtype=float)
@@ -750,17 +788,29 @@ def _fit_compound_temperature_calibrator(train_rows: list[PitHazardRow]) -> floa
     for tr_idx, va_idx in gkf.split(x_comp, y_comp, groups):
         if np.unique(y_comp[tr_idx]).size < 2:
             continue
-        fold_clf = HistGradientBoostingClassifier(
-            max_depth=3,
-            min_samples_leaf=comp_min_leaf,
-            learning_rate=0.04,
-            max_iter=100,
-            l2_regularization=4.0,
-            random_state=42,
-        )
-        fold_clf.fit(x_comp[tr_idx], y_comp[tr_idx])
-        raw_va = np.asarray(fold_clf.predict_proba(x_comp[va_idx]), dtype=float)
-        oof_probs[va_idx] = _align_compound_proba(raw_va, np.asarray(fold_clf.classes_, dtype=int))
+        if use_baseline:
+            fold_clf = Pipeline(
+                [
+                    ("scale", StandardScaler()),
+                    ("clf", LogisticRegression(C=1.0, max_iter=500)),
+                ]
+            )
+            fold_clf.fit(x_comp[tr_idx], y_comp[tr_idx])
+            raw_va = np.asarray(fold_clf.predict_proba(x_comp[va_idx]), dtype=float)
+            fold_classes = np.asarray(fold_clf.named_steps["clf"].classes_, dtype=int)
+        else:
+            fold_clf_gb = HistGradientBoostingClassifier(
+                max_depth=3,
+                min_samples_leaf=comp_min_leaf,
+                learning_rate=0.04,
+                max_iter=100,
+                l2_regularization=4.0,
+                random_state=42,
+            )
+            fold_clf_gb.fit(x_comp[tr_idx], y_comp[tr_idx])
+            raw_va = np.asarray(fold_clf_gb.predict_proba(x_comp[va_idx]), dtype=float)
+            fold_classes = np.asarray(fold_clf_gb.classes_, dtype=int)
+        oof_probs[va_idx] = _align_compound_proba(raw_va, fold_classes)
         valid_mask[va_idx] = True
 
     if int(np.sum(valid_mask)) < 20:
@@ -791,15 +841,20 @@ class PitPolicyBundle:
     train_compound_priors: dict[str, float]
     pit_logit_scale: float = 1.0
     pit_logit_bias: float = 0.0
+    pit_own_logit_scale: float = 1.0
+    pit_own_logit_bias: float = 0.0
     compound_temperature: float = 1.0
+    compound_baseline_temperature: float = 1.0
 
     @classmethod
     def fit(cls, train_rows: list[PitHazardRow]) -> PitPolicyBundle:
         """Fit pit-trigger hazard, next-compound models, and grouped OOF calibrators."""
         pb0, pm1, pm2, pit_rate = _fit_pit_hazard_models(train_rows)
         cb0, cm1, comp_priors = _fit_compound_models(train_rows)
-        pit_scale, pit_bias = _fit_pit_platt_calibrator(train_rows)
-        comp_temp = _fit_compound_temperature_calibrator(train_rows)
+        pit_scale, pit_bias = _fit_pit_platt_calibrator(train_rows, use_own_only=False)
+        pit_own_scale, pit_own_bias = _fit_pit_platt_calibrator(train_rows, use_own_only=True)
+        comp_temp = _fit_compound_temperature_calibrator(train_rows, use_baseline=False)
+        comp_base_temp = _fit_compound_temperature_calibrator(train_rows, use_baseline=True)
         return cls(
             pit_baseline=pb0,
             pit_own_model=pm1,
@@ -810,7 +865,10 @@ class PitPolicyBundle:
             train_compound_priors=comp_priors,
             pit_logit_scale=pit_scale,
             pit_logit_bias=pit_bias,
+            pit_own_logit_scale=pit_own_scale,
+            pit_own_logit_bias=pit_own_bias,
             compound_temperature=comp_temp,
+            compound_baseline_temperature=comp_base_temp,
         )
 
     @classmethod
@@ -873,10 +931,13 @@ class PitPolicyBundle:
     def predict_pit_proba_own(self, x_own: np.ndarray) -> np.ndarray:
         if len(x_own) <= 2000:
             with threadpool_limits(limits=1, user_api="openmp"):
-                probs = self.pit_own_model.predict_proba(x_own)[:, 1]
+                raw_probs = np.asarray(self.pit_own_model.predict_proba(x_own)[:, 1], dtype=float)
         else:
-            probs = self.pit_own_model.predict_proba(x_own)[:, 1]
-        return np.asarray(np.clip(probs, 0.0, 1.0), dtype=float)
+            raw_probs = np.asarray(self.pit_own_model.predict_proba(x_own)[:, 1], dtype=float)
+        calibrated = _apply_platt_scaling(
+            raw_probs, self.pit_own_logit_scale, self.pit_own_logit_bias
+        )
+        return np.asarray(np.clip(calibrated, 0.0, 1.0), dtype=float)
 
     def predict_pit_proba_full(self, x_full: np.ndarray) -> np.ndarray:
         if len(x_full) <= 2000:
@@ -892,7 +953,8 @@ class PitPolicyBundle:
             self.compound_baseline.predict_proba(x_comp[:, _COMPOUND_BASELINE_IDX]),
             dtype=float,
         )
-        return _align_compound_proba(raw, np.asarray(self.compound_baseline.classes_, dtype=int))
+        aligned = _align_compound_proba(raw, np.asarray(self.compound_baseline.classes_, dtype=int))
+        return _apply_temperature_scaling(aligned, self.compound_baseline_temperature)
 
     def predict_compound_proba_ml(self, x_comp: np.ndarray) -> np.ndarray:
         if len(x_comp) <= 2000:
@@ -915,6 +977,7 @@ def _score_binary(y: np.ndarray, p: np.ndarray) -> dict[str, float]:
         "pos_rate": float(np.mean(y)),
         "brier": brier_score(y, p),
         "logloss": log_loss_score(y, p),
+        "ece": ece_score(y, p),
         "pr_auc": float(average_precision_score(y, p)),
         "roc_auc": float(roc_auc_score(y, p)),
         "top5pct_precision": top_prec,
@@ -954,7 +1017,8 @@ def evaluate_pit_trigger_benchmark(
     """Train pit-trigger models strictly on train_2024; evaluate on unseen 2025 & 2026."""
     tr_rows = build_pit_hazard_dataset(train_races, priors)
     pb0, pm1, pm2, train_pit_rate = _fit_pit_hazard_models(tr_rows)
-    pit_scale, pit_bias = _fit_pit_platt_calibrator(tr_rows)
+    pit_scale, pit_bias = _fit_pit_platt_calibrator(tr_rows, use_own_only=False)
+    pit_own_scale, pit_own_bias = _fit_pit_platt_calibrator(tr_rows, use_own_only=True)
 
     splits_out: dict[str, dict[str, object]] = {}
 
@@ -967,7 +1031,8 @@ def evaluate_pit_trigger_benchmark(
 
         p_base = np.full_like(y_te, train_pit_rate)
         p_pb0 = np.asarray(pb0.predict_proba(x_te_simple)[:, 1], dtype=float)
-        p_pm1 = np.asarray(pm1.predict_proba(x_te_own)[:, 1], dtype=float)
+        p_pm1_raw = np.asarray(pm1.predict_proba(x_te_own)[:, 1], dtype=float)
+        p_pm1 = _apply_platt_scaling(p_pm1_raw, pit_own_scale, pit_own_bias)
         p_pm2_raw = np.asarray(pm2.predict_proba(x_te_full)[:, 1], dtype=float)
         p_pm2 = _apply_platt_scaling(p_pm2_raw, pit_scale, pit_bias)
 
@@ -986,14 +1051,14 @@ def evaluate_pit_trigger_benchmark(
             reverse=True,
         )[:8]
 
-        stint_keys = [r.stint_key for r in te_rows]
+        race_keys = [r.race_label for r in te_rows]
         splits_out[sp_name] = {
             "BaseRate": _score_binary(y_te, p_base),
             "PB0_SimpleLogistic": _score_binary(y_te, p_pb0),
             "PM1_OwnCarGBDT": _score_binary(y_te, p_pm1),
             "PM2_MultiAgentGBDT": _score_binary(y_te, p_pm2),
-            "boot_pm2_minus_pb0": cluster_bootstrap_binary_diff(stint_keys, y_te, p_pm2, p_pb0),
-            "boot_pm2_minus_pm1": cluster_bootstrap_binary_diff(stint_keys, y_te, p_pm2, p_pm1),
+            "boot_pm2_minus_pb0": cluster_bootstrap_binary_diff(race_keys, y_te, p_pm2, p_pb0),
+            "boot_pm2_minus_pm1": cluster_bootstrap_binary_diff(race_keys, y_te, p_pm2, p_pm1),
             "top_features_pr_auc_drop": [
                 {"feature": name, "pr_auc_drop": round(val, 4)} for name, val in top_feats
             ],
@@ -1061,7 +1126,7 @@ def evaluate_compound_choice_benchmark(
             reverse=True,
         )
 
-        dry_stint_keys = [r.stint_key for r in te_dry_pits]
+        dry_race_keys = [r.race_label for r in te_dry_pits]
         splits_out[sp_name] = {
             "n_dry_pits": len(te_dry_pits),
             "BaseRate": _score_multiclass(y_te, p_base),
@@ -1069,10 +1134,10 @@ def evaluate_compound_choice_benchmark(
             "CM1_CompoundGBDT": _score_multiclass(y_te, p_cm1),
             "CM1_CompoundGBDT_RuleEnforced": _score_multiclass(y_te, p_cm1_rule),
             "boot_cm1_minus_cb0": cluster_bootstrap_multiclass_diff(
-                dry_stint_keys, y_te, p_cm1, p_cb0
+                dry_race_keys, y_te, p_cm1, p_cb0
             ),
             "boot_cm1_rule_minus_cb0": cluster_bootstrap_multiclass_diff(
-                dry_stint_keys, y_te, p_cm1_rule, p_cb0
+                dry_race_keys, y_te, p_cm1_rule, p_cb0
             ),
             "permutation_importance_logloss_increase": [
                 {"feature": name, "logloss_increase": round(val, 5)} for name, val in top_feats

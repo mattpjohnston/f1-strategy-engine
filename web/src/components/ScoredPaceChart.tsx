@@ -153,23 +153,23 @@ export function ScoredPaceChart(props: ScoredPaceChartProps) {
             </text>
           </g>
         )}
-        <path d={geom().bandPath} fill="rgba(148, 163, 184, 0.22)" />
+        <path d={geom().bandPath} fill="rgba(0, 210, 190, 0.16)" />
         <path
           d={geom().m1Path}
           fill="none"
-          stroke="rgba(148, 163, 184, 0.65)"
+          stroke="rgba(149, 159, 177, 0.72)"
           stroke-width="1.5"
           stroke-dasharray="4 3"
         />
-        <path d={geom().hybPath} fill="none" stroke="#e2e8f0" stroke-width="2" />
+        <path d={geom().hybPath} fill="none" stroke="#00d2be" stroke-width="2.2" />
         <For each={geom().dots}>
           {(dot) => (
             <circle
               cx={dot.x}
               cy={dot.y}
-              r="3.2"
-              fill={dot.inside ? "#f8fafc" : "#ef4444"}
-              stroke="#080a0f"
+              r="3.4"
+              fill={dot.inside ? "currentColor" : "#ff1e2d"}
+              stroke="#050608"
               stroke-width="0.9"
             >
               <title>{`L${dot.lap}: actual ${dot.act.toFixed(2)}s`}</title>
@@ -179,7 +179,7 @@ export function ScoredPaceChart(props: ScoredPaceChartProps) {
       </svg>
       <p {...stylex.attrs(styles.legend)}>
         Causal H=+5 pace scored ex-ante on {props.circuit}. Shaded band shows 80% Online ACI;
-        crimson dots mark laps outside the 80% interval.
+        scarlet dots mark laps outside the asymmetric 80% interval.
       </p>
     </div>
   );

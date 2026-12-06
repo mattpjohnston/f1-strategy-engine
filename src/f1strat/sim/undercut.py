@@ -15,7 +15,7 @@ from f1strat.core.penalties import CausalPenaltyTracker
 from f1strat.core.types import DRY_COMPOUNDS, RaceData
 from f1strat.ingest.loader import build_event_stream
 from f1strat.ingest.practice import load_practice_priors
-from f1strat.metrics import brier_score, cluster_bootstrap_binary_diff, log_loss_score
+from f1strat.metrics import brier_score, cluster_bootstrap_binary_diff, ece_score, log_loss_score
 from f1strat.models.pace_bayes import HierarchicalOnlineForecaster, PriorParams
 from f1strat.models.pit_policy import DryCompound
 from f1strat.sim.sim20 import (
@@ -132,7 +132,7 @@ def extract_and_score_undercut_cases(
                 )
 
         # Forward strictly causal replay of the race over the unified event stream
-        model = HierarchicalOnlineForecaster(priors, use_cross_car_pooling=True)
+        model = HierarchicalOnlineForecaster(priors, pooling_mode="team_adaptive")
         model.reset(race.circuit)
         pen_tracker = CausalPenaltyTracker()
         prac = (
@@ -362,7 +362,11 @@ def _score_undercut_cases_sim20(
             grid_cache[cache_key] = grid
 
         dn_present = {c.driver_number for c in grid.cars}
-        if case.driver_b in dn_present and case.driver_a in dn_present:
+        if (
+            case.driver_b in dn_present
+            and case.driver_a in dn_present
+            and case.comp_b_new in DRY_COMPOUNDS
+        ):
             p_sim, g_sim = simulate_undercut_pair_probability(
                 grid,
                 driver_b=case.driver_b,
@@ -436,6 +440,7 @@ def evaluate_undercut_benchmark(
                 "n": float(len(y)),
                 "brier": brier_score(y, p),
                 "logloss": log_loss_score(y, p),
+                "ece": ece_score(y, p),
                 "accuracy": float(np.mean((p >= 0.5) == (y >= 0.5))),
             }
 

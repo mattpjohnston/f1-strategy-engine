@@ -16,6 +16,8 @@ pub struct SimCarInitialState {
     pub used_soft: bool,
     pub used_medium: bool,
     pub used_hard: bool,
+    #[serde(default)]
+    pub used_wet_ever: bool,
     pub start_compound: String,
     pub alpha_mean: f64,
     pub alpha_std: f64,

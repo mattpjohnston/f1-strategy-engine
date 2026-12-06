@@ -5,7 +5,7 @@ This guide explains how to deploy the `f1-strategy-engine` Pit-Wall Replay Inspe
 ## 1. Two deployment modes
 
 1. **Cloudflare Workers static + SSR bundle (recommended for `mattpjohnston.com`):**
-   `web/` compiles with **TanStack Start (`2.0-rc`) + Solid `2.0` + StyleX + Three.js `WebGPURenderer` (TSL) + `@cloudflare/vite-plugin` (`wrangler.jsonc`)**. Derived race bundles in `web/public/bundles/` plus the compiled Rust WASM binary (`f1strat_sim_core_bg-*.wasm`, `117.90 KB` gzipped) ship as Workers static assets so interactive 20-car Monte Carlo sweeps run 100% client-side in a browser Web Worker with zero Python backend compute needed.
+   `web/` compiles with **TanStack Start (`2.0-rc`) + Solid `2.0` + StyleX + Three.js `WebGPURenderer` (TSL) + `@cloudflare/vite-plugin` (`wrangler.jsonc`)**. Derived race bundles in `web/public/bundles/` plus the compiled Rust WASM binary (`f1strat_sim_core_bg-*.wasm`, `118.11 KB` gzipped) ship as Workers static assets so interactive 20-car Monte Carlo sweeps run 100% client-side in a browser Web Worker with zero Python backend compute needed.
 2. **Optional live Litestar + Granian backend:**
    Run `PYTHONPATH=src uv run python -m f1strat.server --host 0.0.0.0 --port 8765`. Litestar serves the built UI (`web/dist/client/` when present), exposes `/api/health`, `/api/races`, `/api/replay/{session_key}/lap/{lap}`, and `/ws/replay/{session_key}`, and injects `<meta name="f1strat-live-server" content="true" />` onto `/` so the green `LIVE REPLAY SERVER` badge activates cleanly without 404 console errors on static hosts.
 
@@ -27,12 +27,12 @@ pnpm exec wrangler deploy
 Verified bundle payload sizes (uncompressed JSON):
 
 - `web/public/bundles/benchmark_manifest.json`: `3.1 KB`
-- `web/public/bundles/case_2025_sakhir.json`: `695.0 KB`
-- `web/public/bundles/case_2025_silverstone.json`: `572.5 KB`
-- `web/public/bundles/case_2026_madring.json`: `762.2 KB`
-- `web/public/bundles/case_2026_mexico_city.json`: `934.0 KB`
+- `web/public/bundles/case_2025_sakhir.json`: `694.3 KB`
+- `web/public/bundles/case_2025_silverstone.json`: `572.1 KB`
+- `web/public/bundles/case_2026_madring.json`: `762.4 KB`
+- `web/public/bundles/case_2026_mexico_city.json`: `933.5 KB`
 
-Total client build output includes StyleX compiled atomic CSS (`2.78 KB` gzipped), lazy-loaded `three/webgpu` + `three/tsl` chunks, Web Worker chunk, and `f1strat_sim_core_bg.wasm` (`117.90 KB` gzipped).
+Total client build output includes StyleX compiled atomic CSS (`2.78 KB` gzipped), lazy-loaded `three/webgpu` + `three/tsl` chunks, Web Worker chunk, and `f1strat_sim_core_bg.wasm` (`118.11 KB` gzipped).
 
 ## 3. Browser Security, WebGPU & StyleX CSP Notes
 

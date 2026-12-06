@@ -7,9 +7,11 @@ Pydantic-validated `RaceSnapshot` state frames on demand.
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 from typing import assert_never
 
+import numpy as np
 from threadpoolctl import threadpool_limits
 
 from f1strat.core.events import LapEvent, PitEvent, RaceControlEvent, RaceEvent, WeatherEvent
@@ -19,6 +21,7 @@ from f1strat.core.snapshot import (
     CarSnapshot,
     RaceSnapshot,
     TrackStatus,
+    classify_track_status_event,
     compute_pit_corrected_positions,
 )
 from f1strat.core.types import LapRecord
@@ -58,6 +61,7 @@ class StrategyEngine:
         self._track_temp = 30.0
         self._rainfall = 0
         self._cars: dict[int, _CarLiveState] = {}
+        self._recent_clean_laps: deque[float] = deque(maxlen=40)
 
     def reset(
         self,
@@ -75,6 +79,7 @@ class StrategyEngine:
         self._track_temp = 30.0
         self._rainfall = 0
         self._cars = {}
+        self._recent_clean_laps.clear()
         self.stream.reset(circuit, self._total_laps)
         self.penalties.reset()
         self._aci_h5 = OnlineACI(alpha=0.20, step_size=0.04, horizon=5)
@@ -87,7 +92,9 @@ class StrategyEngine:
             self._track_temp = event.track_temp
             self._rainfall = event.rainfall
         elif isinstance(event, RaceControlEvent):
-            self._update_track_status(event.message)
+            next_status = classify_track_status_event(event.message, event.flag, self._track_status)
+            if next_status is not None:
+                self._track_status = next_status
         elif isinstance(event, PitEvent):
             car = self._cars.get(event.pit.driver_number)
             if car is not None:
@@ -97,27 +104,13 @@ class StrategyEngine:
         else:
             assert_never(event)
 
-    def _update_track_status(self, message: str) -> None:
-        msg = message.upper()
-        if "RED FLAG" in msg:
-            self._track_status = "RED"
-        elif "VIRTUAL SAFETY CAR DEPLOYED" in msg:
-            self._track_status = "VSC"
-        elif "SAFETY CAR DEPLOYED" in msg and "VIRTUAL" not in msg:
-            self._track_status = "SC"
-        elif (
-            "TRACK CLEAR" in msg
-            or "GREEN LIGHT" in msg
-            or "VIRTUAL SAFETY CAR ENDING" in msg
-            or "SAFETY CAR IN THIS LAP" in msg
-        ):
-            self._track_status = "GREEN"
-
     def _handle_lap(self, lp: LapRecord) -> None:
         self._aci_h5.resolve_if_present(lp)
         self.stream.observe(lp)
         self._track_temp = lp.track_temp
         self._rainfall = lp.rainfall
+        if lp.is_clean:
+            self._recent_clean_laps.append(lp.lap_duration)
 
         prev = self._cars.get(lp.driver_number)
         stops = prev.stops_completed if prev is not None else max(0, lp.stint_number - 1)
@@ -150,9 +143,14 @@ class StrategyEngine:
                         else 0.0
                     )
                     pred_h5 = m1_mean5 + r5
-                    pred_h5_hw80 = self._aci_h5.register(
-                        lp.driver_number, lp.lap_number + 5, pred_h5, m1_std5
-                    )
+                    if lp.is_clean:
+                        pred_h5_hw80 = self._aci_h5.register(
+                            lp.driver_number,
+                            lp.lap_number + 5,
+                            pred_h5,
+                            m1_std5,
+                            stint_number=lp.stint_number,
+                        )
 
         self._cars[lp.driver_number] = _CarLiveState(
             last_lap=lp,
@@ -190,6 +188,11 @@ class StrategyEngine:
         )
         leader = ordered[0].last_lap
         leader_lap = leader.lap_number
+        ref_lap_s = (
+            float(np.median(list(self._recent_clean_laps)))
+            if self._recent_clean_laps
+            else float(np.clip(leader.lap_duration, 60.0, 140.0))
+        )
 
         pit_corr_input = [
             (
@@ -201,7 +204,9 @@ class StrategyEngine:
             )
             for c in ordered
         ]
-        pit_corr_ranks = compute_pit_corrected_positions(pit_corr_input, pit_loss_s=pit_loss_est)
+        pit_corr_ranks = compute_pit_corrected_positions(
+            pit_corr_input, pit_loss_s=pit_loss_est, ref_lap_s=ref_lap_s
+        )
 
         car_snaps: list[CarSnapshot] = []
         for live_pos, c in enumerate(ordered, start=1):
@@ -209,10 +214,9 @@ class StrategyEngine:
             post = self.stream.m1.posterior(lp.driver_number)
             deg_m = float(post[0][1]) if post is not None else None
             deg_s = float(max(float(post[1][1, 1]), 0.0) ** 0.5) if post is not None else None
-            gap_leader = (
-                max(0.0, lp.finish_ts - leader.finish_ts)
-                if lp.lap_number == leader_lap
-                else max(0.0, float(leader_lap - lp.lap_number) * 90.0)
+            gap_leader = max(
+                0.0,
+                lp.finish_ts + float(leader_lap - lp.lap_number) * ref_lap_s - leader.finish_ts,
             )
             car_snaps.append(
                 CarSnapshot(

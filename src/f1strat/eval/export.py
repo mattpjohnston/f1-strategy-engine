@@ -279,15 +279,30 @@ def _build_scored_h5_series(
             else 0.0
         )
         hyb_mean = m1_mean + resid
-        hw80 = aci80.register(lp.driver_number, lp.lap_number + 5, hyb_mean, m1_std)
+        oof_sd = pace_bundle.oof_residual_std.get(5, m1_std) if pace_bundle is not None else m1_std
+        hyb_scale = float(0.35 * m1_std + 0.65 * oof_sd)
+        lo_hw80, hi_hw80 = aci80.register_bounds(
+            lp.driver_number,
+            lp.lap_number + 5,
+            hyb_mean,
+            hyb_scale,
+            stint_number=lp.stint_number,
+        )
 
         if lp.driver_number != target_driver:
             continue
         fut = by_dl.get((lp.driver_number, lp.lap_number + 5))
         if fut is None or not fut.is_clean or fut.stint_number != lp.stint_number:
             continue
-        lo80 = hyb_mean - hw80
-        hi80 = hyb_mean + hw80
+        has_mid_neut = any(
+            (mid := by_dl.get((lp.driver_number, lp.lap_number + k))) is not None
+            and mid.is_neutralized
+            for k in range(1, 6)
+        )
+        if has_mid_neut:
+            continue
+        lo80 = hyb_mean - lo_hw80
+        hi80 = hyb_mean + hi_hw80
         points.append(
             ScoredExAnteLapPoint(
                 issue_lap=lp.lap_number,

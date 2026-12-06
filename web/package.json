@@ -17,6 +17,7 @@
     "@stylexjs/stylex": "^0.19.2",
     "@tanstack/solid-router": "2.0.0-rc.12",
     "@tanstack/solid-start": "2.0.0-rc.12",
+    "gsap": "^3.15.1",
     "solid-js": "^2.0.5",
     "three": "^0.187.0"
   },

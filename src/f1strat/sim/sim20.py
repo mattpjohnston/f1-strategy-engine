@@ -94,13 +94,13 @@ def _predict_batched_pit_proba(bundle: PitPolicyBundle, x_mat: np.ndarray) -> np
 def _predict_batched_overtake(
     bundle: OvertakeModelBundle, x_mat: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Batch-predict (pass_prob, traffic_delay_s) cleanly over battle pairs."""
+    """Batch-predict (calibrated pass_prob, traffic_delay_s) cleanly over battle pairs."""
     n = len(x_mat)
     if n == 0:
         return np.empty(0, dtype=float), np.empty(0, dtype=float)
-    p_pass = np.clip(bundle.pass_model.predict_proba(x_mat)[:, 1], 0.0, 1.0)
-    delay = np.clip(bundle.delay_model.predict(x_mat), 0.0, 2.5)
-    return np.asarray(p_pass, dtype=float), np.asarray(delay, dtype=float)
+    p_pass = bundle.predict_pass_proba_ml(x_mat)
+    delay = np.clip(bundle.predict_delay_ml(x_mat), 0.0, 2.5)
+    return p_pass, np.asarray(delay, dtype=float)
 
 
 def _sample_crn_workspace(
@@ -224,7 +224,7 @@ def _fallback_overtake(
         base_logit
         - 1.3 * (gap_start - 0.8)
         + 1.6 * pace_delta
-        - 0.04 * tyre_age_delta
+        + 0.04 * tyre_age_delta
         - 0.65 * in_drs_train
     )
     p_pass = np.asarray(1.0 / (1.0 + np.exp(-np.clip(z, -20.0, 20.0))), dtype=float)
@@ -315,6 +315,12 @@ def _run_coupled_rollouts_raw(
     used_hard = np.broadcast_to(
         np.array([c.used_hard for c in grid.cars], dtype=bool), (n_rollouts, n_cars)
     ).copy()
+    used_wet = np.broadcast_to(
+        np.array(
+            [c.used_wet_ever or compound_code(c.compound) >= 3 for c in grid.cars], dtype=bool
+        ),
+        (n_rollouts, n_cars),
+    ).copy()
     last_pit = np.broadcast_to(
         np.array([c.last_pit_lap for c in grid.cars], dtype=int), (n_rollouts, n_cars)
     ).copy()
@@ -379,6 +385,7 @@ def _run_coupled_rollouts_raw(
             used_soft=used_soft,
             used_med=used_med,
             used_hard=used_hard,
+            used_wet=used_wet,
             last_pit=last_pit,
             unserved_pen=unserved_pen,
             unserved_dt=unserved_dt,
@@ -431,6 +438,7 @@ def _run_coupled_rollouts_loop(
     used_soft: np.ndarray,
     used_med: np.ndarray,
     used_hard: np.ndarray,
+    used_wet: np.ndarray,
     last_pit: np.ndarray,
     unserved_pen: np.ndarray,
     unserved_dt: np.ndarray,
@@ -662,7 +670,7 @@ def _run_coupled_rollouts_loop(
                 br, bp = np.nonzero(battle_mask)
                 gap_b = np.clip(gap_pairs[br, bp], 0.05, 4.0)
                 pace_b = np.clip(pace_delta_pairs[br, bp], -4.0, 4.0)
-                age_d_b = s_age[br, bp + 1] - s_age[br, bp]
+                age_d_b = s_age[br, bp] - s_age[br, bp + 1]
                 comp_d_b = comp_off_arr[s_comp[br, bp]] - comp_off_arr[s_comp[br, bp + 1]]
                 spd_d_b = s_speed[br, bp + 1] - s_speed[br, bp]
 
@@ -775,7 +783,7 @@ def _run_coupled_rollouts_loop(
                     ).copy()
 
                 if grid.rainfall == 0 and laps_rem <= TWO_COMPOUND_FINAL_STOP_LAPS:
-                    need_rule = (~used_two_dry[rr, rc]) & (cc_r <= 2)
+                    need_rule = (~used_two_dry[rr, rc]) & (~used_wet[rr, rc]) & (cc_r <= 2)
                     if np.any(need_rule):
                         nr_idx = np.nonzero(need_rule)[0]
                         probs_c[nr_idx, cc_r[nr_idx]] = 0.0
@@ -798,6 +806,7 @@ def _run_coupled_rollouts_loop(
             used_soft[pr, pc] |= new_c == 0
             used_med[pr, pc] |= new_c == 1
             used_hard[pr, pc] |= new_c == 2
+            used_wet[pr, pc] |= new_c >= 3
 
             # Anchor new slick intercept properly for dry stints vs wet-to-dry crossovers.
             from_wet = prev_comp >= 3
@@ -1031,6 +1040,13 @@ def sweep_pit_window_regret(
     sensitivity: list[SensitivityEntry] = []
     if include_sensitivity:
         sens_n = min(n_rollouts, 400)
+        if sens_n == n_rollouts:
+            sens_base_best = best_opt
+        else:
+            sens_base_opts, _ = _run_sweep(SimPerturbation(), sens_n)
+            sens_base_best = max(
+                sens_base_opts, key=lambda o: (o.expected_points, -o.expected_finish_pos)
+            )
         pert_specs: tuple[tuple[str, SimPerturbation], ...] = (
             ("new_compound_0.25s_slower", SimPerturbation(compound_offset_shift_s=+0.25)),
             ("new_compound_0.25s_faster", SimPerturbation(compound_offset_shift_s=-0.25)),
@@ -1042,8 +1058,11 @@ def sweep_pit_window_regret(
             p_opts, _ = _run_sweep(pert, sens_n)
             p_best = max(p_opts, key=lambda o: (o.expected_points, -o.expected_finish_pos))
             shift = (
-                (p_best.candidate_pit_lap - best_opt.candidate_pit_lap)
-                if (p_best.candidate_pit_lap is not None and best_opt.candidate_pit_lap is not None)
+                (p_best.candidate_pit_lap - sens_base_best.candidate_pit_lap)
+                if (
+                    p_best.candidate_pit_lap is not None
+                    and sens_base_best.candidate_pit_lap is not None
+                )
                 else 0
             )
             sensitivity.append(
@@ -1051,7 +1070,9 @@ def sweep_pit_window_regret(
                     perturbation=name,
                     best_pit_lap=p_best.candidate_pit_lap,
                     best_expected_points=p_best.expected_points,
-                    delta_best_points_vs_baseline=p_best.expected_points - best_opt.expected_points,
+                    delta_best_points_vs_baseline=(
+                        p_best.expected_points - sens_base_best.expected_points
+                    ),
                     optimal_lap_shift=shift,
                 )
             )
@@ -1160,11 +1181,12 @@ def sweep_joint_strategy_grid(
     candidates: list[tuple[str, int, DryCompound, int | None, DryCompound | None]] = []
     seen: set[tuple[int, DryCompound, int | None, DryCompound | None]] = set()
 
+    skip_dry_two = (grid.rainfall != 0) or car.used_wet_ever
     for s1_lap in stop1_laps:
         if not (grid.decision_lap < s1_lap < end_lap - 1):
             continue
         for s1_comp in stop1_compounds:
-            if grid.rainfall == 0 and len(init_used | {s1_comp}) < 2:
+            if not skip_dry_two and len(init_used | {s1_comp}) < 2:
                 continue
             key1 = (s1_lap, s1_comp, None, None)
             if key1 not in seen:
@@ -1180,7 +1202,7 @@ def sweep_joint_strategy_grid(
                     if s2_lap < s1_lap + 8 or s2_lap >= end_lap - 1:
                         continue
                     for s2_comp in stop2_compounds:
-                        if grid.rainfall == 0 and len(init_used | {s1_comp, s2_comp}) < 2:
+                        if not skip_dry_two and len(init_used | {s1_comp, s2_comp}) < 2:
                             continue
                         key2 = (s1_lap, s1_comp, s2_lap, s2_comp)
                         if key2 not in seen:

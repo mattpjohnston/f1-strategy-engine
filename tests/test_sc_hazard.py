@@ -24,6 +24,7 @@ from f1strat.models.sc_hazard import (
     evaluate_sc_hazard_benchmark,
     extract_sc_hazard_observations,
     fit_circuit_sc_rates,
+    fit_loro_circuit_sc_rates,
 )
 
 BASE_EPOCH = 1_746_100_000.0
@@ -590,7 +591,7 @@ def test_sc_hazard_bundle_predict_validation_and_benchmark() -> None:
     models = cast(dict[str, dict[str, float]], holdout["models"])
     assert set(models) == {"SCB0_ConstantRate", "SCB1_SimpleLogistic", "SCM1_DynamicHazardGBDT"}
     for metrics in models.values():
-        assert set(metrics) == {"n", "pos_rate", "brier", "logloss", "pr_auc", "roc_auc"}
+        assert set(metrics) == {"n", "pos_rate", "brier", "logloss", "ece", "pr_auc", "roc_auc"}
     boot_scb1 = cast(dict[str, float], holdout["boot_scb1_minus_scb0"])
     boot_b0 = cast(dict[str, float], holdout["boot_scm1_minus_scb0"])
     boot_b1 = cast(dict[str, float], holdout["boot_scm1_minus_scb1"])
@@ -599,3 +600,37 @@ def test_sc_hazard_bundle_predict_validation_and_benchmark() -> None:
     assert boot_b1["n_clusters"] == 2.0
     perm = cast(list[dict[str, object]], holdout["permutation_importance"])
     assert len(perm) == len(SC_FEATURE_NAMES)
+
+
+def test_dynamic_wet_tyres_active_resets_and_loro_excludes_own_race() -> None:
+    """is_wet_tyres_active drops back to 0.0 when cars switch back to dry tyres."""
+    race_base, _ = _build_field_race(session_key=9970, total_laps=20)
+    patched_laps: list[LapRecord] = []
+    for lp in race_base.laps:
+        if 4 <= lp.lap_number <= 7:
+            patched_laps.append(replace(lp, compound="INTERMEDIATE"))
+        else:
+            patched_laps.append(replace(lp, compound="MEDIUM"))
+    race = RaceData(
+        spec=race_base.spec,
+        total_laps=race_base.total_laps,
+        laps=patched_laps,
+        neutralized=[],
+    )
+    obs = extract_sc_hazard_observations([race], None, {"TestCircuit": 0.03}, 0.03, horizon=5)
+    by_lap = {o.lap_number: o for o in obs}
+    assert by_lap[5].features.is_wet_tyres_active == 1.0
+    # After _ACTIVE_CAR_LAP_LAG (=2) dry laps (laps 8, 9, 10), all active latest laps are MEDIUM.
+    assert by_lap[11].features.is_wet_tyres_active == 0.0
+
+    r_sc, lts_sc = _build_field_race(
+        session_key=9971, year=2024, circuit="TrackX", split="train_2024", total_laps=20
+    )
+    r_sc.neutralized = [NeutralizedInterval("SC", lts_sc[5] + 5.0, lts_sc[7] + 5.0)]
+    r_clean, _ = _build_field_race(
+        session_key=9972, year=2024, circuit="TrackY", split="train_2024", total_laps=20
+    )
+    loro, full_rates, _ = fit_loro_circuit_sc_rates([r_sc, r_clean], shrink_k=10.0)
+    assert full_rates["TrackX"] > full_rates["TrackY"]
+    assert loro["2024_TrackX"] == pytest.approx(0.0)
+    assert loro["2024_TrackY"] > 0.0

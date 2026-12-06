@@ -77,7 +77,7 @@ def run_causal_case_study(
     cutoff_ts = dec_lap_rec.finish_ts
 
     # Strictly causal replay: feed ONLY laps with finish_ts <= cutoff_ts!
-    model = HierarchicalOnlineForecaster(priors, use_cross_car_pooling=True)
+    model = HierarchicalOnlineForecaster(priors, pooling_mode="team_adaptive")
     model.reset(race.circuit)
     for lp in race.laps:
         if lp.finish_ts <= cutoff_ts:

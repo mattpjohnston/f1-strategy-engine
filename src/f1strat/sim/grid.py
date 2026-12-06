@@ -12,7 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from f1strat.core.events import LapEvent, PitEvent, RaceControlEvent, WeatherEvent
 from f1strat.core.penalties import CausalPenaltyTracker
-from f1strat.core.types import DRY_COMPOUNDS, LapRecord, RaceData
+from f1strat.core.snapshot import classify_track_status_event
+from f1strat.core.types import DRY_COMPOUNDS, WET_COMPOUNDS, LapRecord, RaceData
 from f1strat.ingest.loader import build_event_stream
 from f1strat.ingest.practice import load_practice_priors
 from f1strat.models.overtake import OvertakeModelBundle
@@ -57,6 +58,7 @@ class SimCarInitialState(BaseModel):
     used_soft: bool
     used_medium: bool
     used_hard: bool
+    used_wet_ever: bool = False
     start_compound: str = Field(min_length=1)
     alpha_mean: float = Field(gt=30.0, lt=200.0, allow_inf_nan=False)
     alpha_std: float = Field(ge=0.0, allow_inf_nan=False)
@@ -271,7 +273,10 @@ def build_sim_grid_at_lap(
 
     latest_lap: dict[int, LapRecord] = {}
     last_durs: dict[int, dict[int, float]] = {}
+    driver_clean_durs: dict[int, list[float]] = {}
+    causal_clean_laps: list[float] = []
     dry_comps_used: dict[int, set[str]] = {}
+    used_wet_drivers: set[int] = set()
     start_comp: dict[int, str] = {}
     stops_completed: dict[int, int] = {}
     pit_event_counts: dict[int, int] = {}
@@ -285,7 +290,7 @@ def build_sim_grid_at_lap(
     field_dry_pits_medium = 0
     track_temp = 30.0
     rainfall = 0
-    is_neutralized_now = False
+    track_status: Literal["GREEN", "SC", "VSC", "RED"] = "GREEN"
     last_neut_end_lap = 0
 
     for ev in stream:
@@ -296,22 +301,12 @@ def build_sim_grid_at_lap(
             track_temp = float(ev.track_temp)
             rainfall = int(ev.rainfall)
         elif isinstance(ev, RaceControlEvent):
-            msg_u = ev.message.upper()
-            if (
-                "SAFETY CAR DEPLOYED" in msg_u
-                or "VIRTUAL SAFETY CAR DEPLOYED" in msg_u
-                or "RED FLAG" in msg_u
-            ):
-                is_neutralized_now = True
-            elif (
-                "TRACK CLEAR" in msg_u
-                or "GREEN LIGHT" in msg_u
-                or "VIRTUAL SAFETY CAR ENDING" in msg_u
-                or "SAFETY CAR IN THIS LAP" in msg_u
-            ):
-                if is_neutralized_now and ev.lap_number is not None:
-                    last_neut_end_lap = max(last_neut_end_lap, ev.lap_number)
-                is_neutralized_now = False
+            prev_status = track_status
+            next_status = classify_track_status_event(ev.message, prev_status)
+            if next_status is not None:
+                track_status = next_status
+            if prev_status != "GREEN" and track_status == "GREEN" and ev.lap_number is not None:
+                last_neut_end_lap = max(last_neut_end_lap, ev.lap_number)
         elif isinstance(ev, PitEvent):
             pit = ev.pit
             dn = pit.driver_number
@@ -320,6 +315,8 @@ def build_sim_grid_at_lap(
             last_pit_lap[dn] = pit.lap_number
             if pit.compound_after in DRY_COMPOUNDS:
                 dry_comps_used.setdefault(dn, set()).add(pit.compound_after)
+            elif pit.compound_after in WET_COMPOUNDS:
+                used_wet_drivers.add(dn)
             pend = pending_pit.get(dn)
             if pend is None or pit.lap_number >= pend[0]:
                 pending_pit[dn] = (pit.lap_number, pit.compound_after, float(pit.lane_duration))
@@ -329,12 +326,17 @@ def build_sim_grid_at_lap(
             dn = lp.driver_number
             latest_lap[dn] = lp
             last_durs.setdefault(dn, {})[lp.lap_number] = lp.lap_duration
+            if lp.is_clean:
+                driver_clean_durs.setdefault(dn, []).append(lp.lap_duration)
+                causal_clean_laps.append(lp.lap_duration)
             track_temp = float(lp.track_temp)
             rainfall = int(lp.rainfall)
             if dn not in start_comp and lp.stint_number == 1:
                 start_comp[dn] = lp.compound
             if lp.compound in DRY_COMPOUNDS:
                 dry_comps_used.setdefault(dn, set()).add(lp.compound)
+            elif lp.compound in WET_COMPOUNDS:
+                used_wet_drivers.add(dn)
             stops_completed[dn] = max(stops_completed.get(dn, 0), max(0, lp.stint_number - 1))
             if lp.is_pit_in:
                 last_pit_lap[dn] = lp.lap_number
@@ -384,22 +386,30 @@ def build_sim_grid_at_lap(
     active_cars: list[SimCarInitialState] = []
     # Retain active runners within 2 laps of decision_lap (excludes earlier retirements causally).
     min_active_lap = max(1, min(decision_lap, max_seen_lap) - 2)
-    fallback_lap_s = float(np.clip(race.median_clean_lap, 60.0, 140.0))
+    fallback_lap_s = (
+        float(np.clip(np.median(causal_clean_laps), 60.0, 140.0)) if causal_clean_laps else 90.0
+    )
 
     for dn, lp in sorted(latest_lap.items()):
         if lp.lap_number < min_active_lap:
             continue
-        post = m1.posterior(dn)
-        if post is not None:
-            mean_v, cov_m = post
-            alpha_m = float(np.clip(mean_v[0], 45.0, 180.0))
-            beta_m = float(np.clip(mean_v[1], -0.15, 0.45))
+        anchor = m1.stint_anchor(dn)
+        if anchor is not None:
+            alpha_m, beta_m, cov_m = anchor
+            alpha_m = float(np.clip(alpha_m, 45.0, 180.0))
+            beta_m = float(np.clip(beta_m, -0.15, 0.45))
             alpha_s = float(np.sqrt(max(float(cov_m[0, 0]), 1e-6)))
             beta_s = float(np.sqrt(max(float(cov_m[1, 1]), 1e-6)))
             ab_cov = float(cov_m[0, 1])
         else:
+            clean_hist = driver_clean_durs.get(dn)
+            base_clean = (
+                float(np.median(clean_hist[-3:]))
+                if clean_hist is not None and len(clean_hist) > 0
+                else fallback_lap_s
+            )
             alpha_m = float(
-                np.clip(lp.lap_duration + priors.fuel_burn_s_per_lap * lp.lap_number, 45.0, 180.0)
+                np.clip(base_clean + priors.fuel_burn_s_per_lap * lp.lap_number, 45.0, 180.0)
             )
             beta_m = float(priors.global_compound_slope_mean.get(lp.compound, 0.06))
             alpha_s = 0.8
@@ -438,6 +448,12 @@ def build_sim_grid_at_lap(
             eff_age = int(lp.tyre_age)
         else:
             eff_age = int(lp.tyre_age + laps_behind)
+
+        if eff_comp in DRY_COMPOUNDS and causal_clean_laps:
+            ref_alpha = fallback_lap_s + priors.fuel_burn_s_per_lap * float(decision_lap)
+            alpha_lo = max(45.0, ref_alpha - 8.0)
+            alpha_hi = min(180.0, ref_alpha + 8.0)
+            alpha_m = float(np.clip(alpha_m, alpha_lo, alpha_hi))
 
         if laps_behind <= 0:
             cum_t = float(lp.finish_ts - cutoff_ts)
@@ -487,6 +503,7 @@ def build_sim_grid_at_lap(
                 used_soft="SOFT" in used,
                 used_medium="MEDIUM" in used,
                 used_hard="HARD" in used,
+                used_wet_ever=dn in used_wet_drivers,
                 start_compound=start_comp.get(dn, lp.compound),
                 alpha_mean=alpha_m if math.isfinite(alpha_m) else fallback_lap_s,
                 alpha_std=alpha_s,
@@ -524,7 +541,7 @@ def build_sim_grid_at_lap(
         total_laps=race.total_laps,
         track_temp=float(np.clip(track_temp, -20.0, 90.0)),
         rainfall=1 if rainfall > 0 else 0,
-        is_neutralized_now=is_neutralized_now,
+        is_neutralized_now=track_status != "GREEN",
         laps_since_neutralized=max(0, decision_lap - last_neut_end_lap),
         circuit_overtake_rate=float(np.clip(circuit_overtake_rate, 0.0, 1.0)),
         circuit_sc_rate=float(np.clip(circuit_sc_rate, 0.0, 1.0)),

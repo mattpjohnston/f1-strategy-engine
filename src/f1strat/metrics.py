@@ -8,11 +8,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 from scipy.stats import norm
 
 HORIZONS: tuple[int, ...] = (1, 3, 5, 10)
+_VALID_CONTINUOUS_METRICS = frozenset({"mae", "crps", "nll"})
 
 
 @dataclass
@@ -33,10 +35,28 @@ class ScoredPoint:
     is_dry_compound: bool
 
 
+def _validate_same_length_finite(
+    y_true: np.ndarray,
+    preds: np.ndarray,
+    extra: np.ndarray | None = None,
+    cluster_keys: Sequence[str] | None = None,
+) -> None:
+    n = len(y_true)
+    if len(preds) != n or (extra is not None and len(extra) != n):
+        raise ValueError("Metric inputs must share the same length.")
+    if cluster_keys is not None and len(cluster_keys) != n:
+        raise ValueError("cluster_keys length must match target arrays.")
+    if not (np.all(np.isfinite(y_true)) and np.all(np.isfinite(preds))):
+        raise ValueError("Metric inputs contain NaN or Inf.")
+    if extra is not None and not np.all(np.isfinite(extra)):
+        raise ValueError("Metric comparison inputs contain NaN or Inf.")
+
+
 def gaussian_crps(y: np.ndarray, mu: np.ndarray, sigma: np.ndarray) -> np.ndarray:
     """Closed-form Continuous Ranked Probability Score for Gaussian forecasts."""
-    z = (y - mu) / np.maximum(sigma, 1e-6)
-    return sigma * (z * (2.0 * norm.cdf(z) - 1.0) + 2.0 * norm.pdf(z) - 1.0 / np.sqrt(np.pi))
+    s = np.maximum(sigma, 1e-6)
+    z = (y - mu) / s
+    return s * (z * (2.0 * norm.cdf(z) - 1.0) + 2.0 * norm.pdf(z) - 1.0 / np.sqrt(np.pi))
 
 
 def gaussian_nll(y: np.ndarray, mu: np.ndarray, sigma: np.ndarray) -> np.ndarray:
@@ -46,14 +66,39 @@ def gaussian_nll(y: np.ndarray, mu: np.ndarray, sigma: np.ndarray) -> np.ndarray
 
 
 def brier_score(y_true: np.ndarray, probs: np.ndarray) -> float:
-    """Mean squared error for binary probability forecasts."""
-    return float(np.mean((probs - y_true) ** 2))
+    """Mean squared error for binary probability forecasts clipped to [0, 1]."""
+    _validate_same_length_finite(y_true, probs)
+    p = np.clip(probs, 0.0, 1.0)
+    return float(np.mean((p - y_true) ** 2))
 
 
 def log_loss_score(y_true: np.ndarray, probs: np.ndarray) -> float:
     """Clipped binary cross-entropy (LogLoss)."""
+    _validate_same_length_finite(y_true, probs)
     p = np.clip(probs, 1e-6, 1.0 - 1e-6)
     return float(-np.mean(y_true * np.log(p) + (1.0 - y_true) * np.log(1.0 - p)))
+
+
+def ece_score(y_true: np.ndarray, probs: np.ndarray, n_bins: int = 10) -> float:
+    """Expected Calibration Error across equal-width probability bins on [0, 1]."""
+    if n_bins < 1:
+        raise ValueError(f"n_bins must be >= 1, got {n_bins}")
+    _validate_same_length_finite(y_true, probs)
+    n = len(y_true)
+    if n == 0:
+        return 0.0
+    p = np.clip(probs, 0.0, 1.0)
+    y = np.asarray(y_true, dtype=float)
+    edges = np.linspace(0.0, 1.0, n_bins + 1)
+    ece = 0.0
+    for b in range(n_bins):
+        lo = edges[b]
+        hi = edges[b + 1]
+        in_bin = (p >= lo) & (p <= hi if b == n_bins - 1 else p < hi)
+        cnt = int(np.sum(in_bin))
+        if cnt > 0:
+            ece += (cnt / n) * abs(float(np.mean(p[in_bin])) - float(np.mean(y[in_bin])))
+    return float(ece)
 
 
 def multiclass_loss_vectors(
@@ -61,6 +106,10 @@ def multiclass_loss_vectors(
     probs: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Per-row multi-class LogLoss and Brier score vectors."""
+    if len(y_true) != len(probs):
+        raise ValueError("y_true and probs must share row count.")
+    if not np.all(np.isfinite(probs)):
+        raise ValueError("Multi-class probabilities contain NaN or Inf.")
     probs_c = np.clip(probs, 1e-6, 1.0 - 1e-6)
     probs_c = probs_c / probs_c.sum(axis=1, keepdims=True)
     n = len(y_true)
@@ -100,15 +149,22 @@ def cluster_bootstrap_diff(
     metric: str = "mae",
     n_boot: int = 1000,
     seed: int = 7,
+    cluster_by: Literal["race", "stint"] = "race",
 ) -> dict[str, float]:
-    """Stint-clustered paired bootstrap CI for (model_a - model_b); negative = model_a better."""
+    """Clustered paired bootstrap CI for (model_a - model_b); negative = model_a better."""
+    if metric not in _VALID_CONTINUOUS_METRICS:
+        raise ValueError(
+            f"Unsupported bootstrap metric {metric!r}; expected one of mae, crps, nll."
+        )
     map_b = {(p.race_label, p.driver_code, p.stint_key, p.stint_lap, p.horizon): p for p in pts_b}
     by_cluster: dict[str, list[float]] = {}
+    n_paired = 0
     for pa in pts_a:
         key = (pa.race_label, pa.driver_code, pa.stint_key, pa.stint_lap, pa.horizon)
         pb = map_b.get(key)
         if pb is None:
             continue
+        n_paired += 1
         if metric == "mae":
             diff = abs(pa.actual - pa.pred_mean) - abs(pb.actual - pb.pred_mean)
         elif metric == "crps":
@@ -135,11 +191,18 @@ def cluster_bootstrap_diff(
                 )[0]
             )
             diff = na - nb
-        by_cluster.setdefault(pa.stint_key, []).append(diff)
+        c_key = pa.race_label if cluster_by == "race" else pa.stint_key
+        by_cluster.setdefault(c_key, []).append(diff)
 
     clusters = list(by_cluster.values())
     if not clusters:
-        return {"mean_diff": 0.0, "ci95_lo": 0.0, "ci95_hi": 0.0, "n_clusters": 0.0}
+        return {
+            "mean_diff": 0.0,
+            "ci95_lo": 0.0,
+            "ci95_hi": 0.0,
+            "n_clusters": 0.0,
+            "n_paired": 0.0,
+        }
 
     rng = np.random.default_rng(seed)
     c_sums = np.array([sum(c) for c in clusters], dtype=float)
@@ -155,6 +218,7 @@ def cluster_bootstrap_diff(
         "ci95_lo": float(np.percentile(boots, 2.5)),
         "ci95_hi": float(np.percentile(boots, 97.5)),
         "n_clusters": float(m),
+        "n_paired": float(n_paired),
     }
 
 
@@ -174,6 +238,7 @@ def cluster_bootstrap_binary_diff(
     seed: int = 19,
 ) -> dict[str, float]:
     """Clustered 95% bootstrap CI for (model_a - model_b) on binary LogLoss and Brier."""
+    _validate_same_length_finite(y_true, p_a, extra=p_b, cluster_keys=cluster_keys)
     c_indices = _group_cluster_indices(cluster_keys)
     m = len(c_indices)
     if m == 0:
@@ -188,12 +253,14 @@ def cluster_bootstrap_binary_diff(
         }
 
     rng = np.random.default_rng(seed)
-    pa_c = np.clip(p_a, 1e-6, 1.0 - 1e-6)
-    pb_c = np.clip(p_b, 1e-6, 1.0 - 1e-6)
-    ll_diff = -(y_true * np.log(pa_c) + (1.0 - y_true) * np.log(1.0 - pa_c)) + (
-        y_true * np.log(pb_c) + (1.0 - y_true) * np.log(1.0 - pb_c)
+    pa_ll = np.clip(p_a, 1e-6, 1.0 - 1e-6)
+    pb_ll = np.clip(p_b, 1e-6, 1.0 - 1e-6)
+    pa_br = np.clip(p_a, 0.0, 1.0)
+    pb_br = np.clip(p_b, 0.0, 1.0)
+    ll_diff = -(y_true * np.log(pa_ll) + (1.0 - y_true) * np.log(1.0 - pa_ll)) + (
+        y_true * np.log(pb_ll) + (1.0 - y_true) * np.log(1.0 - pb_ll)
     )
-    br_diff = (pa_c - y_true) ** 2 - (pb_c - y_true) ** 2
+    br_diff = (pa_br - y_true) ** 2 - (pb_br - y_true) ** 2
 
     c_ll = np.array([float(np.sum(ll_diff[ix])) for ix in c_indices], dtype=float)
     c_br = np.array([float(np.sum(br_diff[ix])) for ix in c_indices], dtype=float)
@@ -227,6 +294,8 @@ def cluster_bootstrap_multiclass_diff(
     seed: int = 19,
 ) -> dict[str, float]:
     """Clustered 95% bootstrap CI for (model_a - model_b) on multi-class LogLoss and Brier."""
+    if len(cluster_keys) != len(y_true):
+        raise ValueError("cluster_keys length must match y_true.")
     c_indices = _group_cluster_indices(cluster_keys)
     m = len(c_indices)
     if m == 0:
@@ -278,6 +347,7 @@ def cluster_bootstrap_regression_diff(
     seed: int = 19,
 ) -> dict[str, float]:
     """Clustered 95% bootstrap CI for (model_a - model_b) on MAE and RMSE."""
+    _validate_same_length_finite(y_true, pred_a, extra=pred_b, cluster_keys=cluster_keys)
     c_indices = _group_cluster_indices(cluster_keys)
     m = len(c_indices)
     if m == 0:

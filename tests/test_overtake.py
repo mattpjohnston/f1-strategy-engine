@@ -18,6 +18,7 @@ from f1strat.models.overtake import (
     OvertakePrediction,
     extract_battle_observations,
     fit_circuit_overtake_rates,
+    fit_loro_circuit_overtake_rates,
 )
 from f1strat.models.pace_bayes import PriorParams
 
@@ -488,3 +489,104 @@ def test_overtake_bundle_predict_and_pydantic_validation() -> None:
         OvertakePrediction.model_validate(
             {"pass_prob": 0.5, "expected_blocked_delay_s": 0.3, "extra_field": 1}
         )
+
+
+def test_lapped_car_chronological_causality_and_loro_exclusion() -> None:
+    """Cars completing earlier laps AFTER a leader starts lap t must not leak into lap-t battles."""
+    priors = _dummy_priors()
+    race_base = _build_two_car_race(session_key=9921, total_laps=10)
+    t_leader_start_5 = next(
+        lp.start_ts for lp in race_base.laps if lp.driver_number == 2 and lp.lap_number == 5
+    )
+
+    # Add a teammate lapped car (driver 3, TeamA, same team as defender) completing lap 4
+    # 5 seconds AFTER the battle's attacker starts lap 5.
+    late_lapped = _make_lap(
+        session_key=9921,
+        driver_number=3,
+        driver_code="LAP",
+        team_name="TeamA",
+        lap_number=4,
+        start_ts=t_leader_start_5 - 85.0,
+        lap_duration=90.0,
+        compound="HARD",
+        gap_ahead_start=12.0,
+        gap_ahead_finish=12.0,
+        race_position_finish=3,
+        st_speed=330.0,
+    )
+    race_with_lapped = RaceData(
+        spec=race_base.spec,
+        total_laps=race_base.total_laps,
+        laps=[*race_base.laps, late_lapped],
+    )
+    race_mut_lapped = RaceData(
+        spec=race_base.spec,
+        total_laps=race_base.total_laps,
+        laps=[*race_base.laps, replace(late_lapped, lap_duration=70.0)],
+    )
+
+    obs_a = extract_battle_observations(
+        [race_with_lapped], priors, {"TestCircuit": 0.12}, 0.12, max_gap_s=2.0
+    )
+    obs_b = extract_battle_observations(
+        [race_mut_lapped], priors, {"TestCircuit": 0.12}, 0.12, max_gap_s=2.0
+    )
+    lap5_a = next(o for o in obs_a if o.lap_number == 5)
+    lap5_b = next(o for o in obs_b if o.lap_number == 5)
+    assert lap5_a.features == lap5_b.features
+
+    # LORO circuit overtake rates exclude the held-out race's own passes.
+    race_train_a = RaceData(
+        spec=RaceSpec(9931, 2023, "SameTrack", "2023-05-01", "train_2024"),
+        total_laps=race_base.total_laps,
+        laps=[replace(lp, circuit="SameTrack", year=2023) for lp in race_base.laps],
+    )
+    # Build a second race on the same track where every battle ends in an overtake.
+    laps_pass: list[LapRecord] = []
+    t_d, t_a = 2000.0, 2000.8
+    for ln in range(1, 9):
+        fin_d = t_d + 91.5
+        fin_a = t_a + 90.0
+        laps_pass.append(
+            _make_lap(
+                session_key=9932,
+                driver_number=1,
+                driver_code="DEF",
+                team_name="TeamA",
+                lap_number=ln,
+                start_ts=t_d,
+                lap_duration=91.5,
+                compound="HARD",
+                gap_ahead_start=30.0,
+                gap_ahead_finish=30.0,
+                race_position_finish=1,
+            )
+        )
+        laps_pass.append(
+            _make_lap(
+                session_key=9932,
+                driver_number=2,
+                driver_code="ATT",
+                team_name="TeamB",
+                lap_number=ln,
+                start_ts=t_a,
+                lap_duration=90.0,
+                compound="HARD",
+                gap_ahead_start=max(0.1, t_a - t_d),
+                gap_ahead_finish=max(0.0, fin_a - fin_d),
+                race_position_finish=2,
+            )
+        )
+        t_d, t_a = fin_d, fin_a
+    race_train_b = RaceData(
+        spec=RaceSpec(9932, 2024, "SameTrack", "2024-06-01", "train_2024"),
+        total_laps=8,
+        laps=[replace(lp, circuit="SameTrack", year=2024) for lp in laps_pass],
+    )
+    loro_rates, _, _ = fit_loro_circuit_overtake_rates(
+        [race_train_a, race_train_b], max_gap_s=2.0, shrink_k=0.0
+    )
+    assert len(loro_rates) == 2
+    assert loro_rates["2023_SameTrack"] > 0.0
+    assert loro_rates["2024_SameTrack"] < loro_rates["2023_SameTrack"]
