@@ -1,4 +1,4 @@
-# f1-strategy-engine
+# f1-strategy-lab
 
 Strictly causal hybrid physics and probabilistic ML Formula 1 race strategy engine, dual-target Rust PyO3 + WebAssembly simulator, Litestar + Granian replay backend, and TanStack Start + Solid 2.0 + StyleX + Three.js WebGPU Pit-Wall Replay Inspector evaluated across 86 Grand Prix (2023 to 2026, including the 2026 regulation shift).
 
