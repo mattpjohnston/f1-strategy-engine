@@ -1,0 +1,443 @@
+"""Coupled 20-car Monte Carlo tests: causality, CRN, blocking, penalties, and contracts."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import replace
+
+import pytest
+from pydantic import ValidationError
+
+from f1strat.core.types import LapRecord, PitStopRecord, RaceData, RaceSpec
+from f1strat.models.pace_bayes import PriorParams
+from f1strat.sim.sim20 import (
+    SimCarInitialState,
+    SimInitialGrid,
+    SimModelBundle,
+    SimRolloutSummary,
+    TargetPitAction,
+    build_sim_grid_at_lap,
+    simulate_20car_rollouts,
+    simulate_undercut_pair_probability,
+    sweep_pit_window_regret,
+)
+from f1strat.sim.undercut import evaluate_undercut_benchmark
+
+
+def _dummy_priors() -> PriorParams:
+    return PriorParams(
+        fuel_burn_s_per_lap=0.06,
+        dirty_air_amp_s=0.45,
+        dirty_air_tau_s=1.6,
+        dirty_air_decay_rho=0.80,
+        track_temp_coef=0.01,
+        obs_var=0.09,
+        traffic_obs_var_extra=0.12,
+        drift_var_per_lap=0.02,
+        between_car_slope_var=0.001,
+        forgetting_lambda=0.95,
+        global_compound_slope_mean={"SOFT": 0.11, "MEDIUM": 0.07, "HARD": 0.04},
+        global_compound_slope_var={"SOFT": 0.002, "MEDIUM": 0.0015, "HARD": 0.001},
+        circuit_compound_slope_mean={},
+        circuit_compound_slope_var={},
+        compound_pace_offset_vs_medium={"SOFT": -0.35, "MEDIUM": 0.0, "HARD": 0.35},
+        b0_horizon_std={1: 0.6, 3: 0.8, 5: 1.0, 10: 1.4},
+        b1_horizon_std={1: 0.55, 3: 0.75, 5: 0.95, 10: 1.3},
+        pit_lane_median_by_circuit={"TestCircuit": 22.0},
+        pit_lane_global_median=22.0,
+        pit_stop_std=0.6,
+        out_lap_penalty_s=1.8,
+        out_lap_penalty_std=0.6,
+        sc_hazard_per_lap=0.015,
+        vsc_hazard_per_lap=0.015,
+    )
+
+
+def _build_synthetic_race(
+    session_key: int = 9101,
+    split: str = "holdout_2025",
+    total_laps: int = 24,
+    pit_plan: dict[int, tuple[int, str]] | None = None,
+) -> RaceData:
+    spec = RaceSpec(
+        session_key=session_key,
+        year=2025 if split != "train_2024" else 2024,
+        circuit="TestCircuit",
+        date="2025-05-10",
+        split="train_2024" if split == "train_2024" else "holdout_2025",
+    )
+    plan = pit_plan if pit_plan is not None else {1: (14, "HARD"), 2: (12, "HARD")}
+    drivers: list[tuple[int, str, str, str, float, float]] = [
+        (1, "DRV1", "TeamA", "MEDIUM", 1000.0, 90.0),
+        (2, "DRV2", "TeamA", "MEDIUM", 1001.4, 90.05),
+        (3, "DRV3", "TeamB", "SOFT", 1002.8, 90.20),
+        (4, "DRV4", "TeamB", "SOFT", 1004.2, 90.35),
+        (5, "DRV5", "TeamC", "HARD", 1006.0, 90.55),
+        (6, "DRV6", "TeamC", "HARD", 1007.5, 90.70),
+    ]
+    laps: list[LapRecord] = []
+    pits: list[PitStopRecord] = []
+    clock = {dn: t0 for dn, _, _, _, t0, _ in drivers}
+
+    for ln in range(1, total_laps + 1):
+        lap_entries: list[tuple[float, LapRecord]] = []
+        for dn, code, team, start_comp, _, base_alpha in drivers:
+            pit_info = plan.get(dn)
+            is_pit_in = pit_info is not None and ln == pit_info[0]
+            is_pit_out = pit_info is not None and ln == pit_info[0] + 1
+            if pit_info is not None and ln > pit_info[0]:
+                stint_num = 2
+                comp = pit_info[1]
+                stint_lap = ln - pit_info[0]
+                tyre_age = stint_lap - 1
+            else:
+                stint_num = 1
+                comp = start_comp
+                stint_lap = ln
+                tyre_age = ln - 1
+
+            dur = base_alpha - 0.06 * ln + 0.065 * tyre_age
+            if is_pit_in:
+                dur += 19.5
+            elif is_pit_out:
+                dur += 2.5
+
+            start_ts = clock[dn]
+            finish_ts = start_ts + dur
+            clock[dn] = finish_ts
+
+            if pit_info is not None and ln == pit_info[0]:
+                pits.append(
+                    PitStopRecord(
+                        session_key=session_key,
+                        year=spec.year,
+                        circuit=spec.circuit,
+                        driver_number=dn,
+                        driver_code=code,
+                        lap_number=ln,
+                        pit_ts=finish_ts - 16.0,
+                        lane_duration=22.0,
+                        stop_duration=2.5,
+                        is_neutralized=False,
+                        compound_before=start_comp,
+                        compound_after=pit_info[1],
+                        tyre_age_before=tyre_age,
+                    )
+                )
+
+            lap_entries.append(
+                (
+                    finish_ts,
+                    LapRecord(
+                        session_key=session_key,
+                        year=spec.year,
+                        circuit=spec.circuit,
+                        driver_number=dn,
+                        driver_code=code,
+                        team_name=team,
+                        lap_number=ln,
+                        start_ts=start_ts,
+                        finish_ts=finish_ts,
+                        lap_duration=dur,
+                        stint_number=stint_num,
+                        compound=comp,
+                        stint_lap=stint_lap,
+                        tyre_age=tyre_age,
+                        is_pit_in=is_pit_in,
+                        is_pit_out=is_pit_out,
+                        is_neutralized=False,
+                        is_clean=ln >= 2 and not is_pit_in and not is_pit_out,
+                        gap_ahead_start=30.0,
+                        gap_ahead_finish=30.0,
+                        track_temp=35.0,
+                        air_temp=24.0,
+                        rainfall=0,
+                        race_position_finish=1,
+                        st_speed=318.0 - 0.8 * dn,
+                    ),
+                )
+            )
+        lap_entries.sort(key=lambda item: (item[0], item[1].driver_number))
+        for pos, (fin_ts, lp) in enumerate(lap_entries, start=1):
+            gap_fin = 30.0 if pos == 1 else min(30.0, max(0.0, fin_ts - lap_entries[pos - 2][0]))
+            laps.append(
+                replace(
+                    lp,
+                    race_position_finish=pos,
+                    gap_ahead_start=gap_fin,
+                    gap_ahead_finish=gap_fin,
+                )
+            )
+
+    laps.sort(key=lambda lp: (lp.finish_ts, lp.driver_number))
+    pits.sort(key=lambda p: p.pit_ts)
+    return RaceData(spec=spec, total_laps=total_laps, laps=laps, pits=pits)
+
+
+def _sample_grid(
+    *,
+    circuit_overtake_rate: float = 0.08,
+    car1_penalty_s: float = 0.0,
+    car1_alpha: float = 90.0,
+    car2_alpha: float = 90.1,
+) -> SimInitialGrid:
+    cars = [
+        SimCarInitialState(
+            driver_number=1,
+            driver_code="CAR1",
+            team_name="TeamA",
+            lap_number=10,
+            cum_time_s=0.0,
+            compound="MEDIUM",
+            tyre_age=10,
+            stint_number=1,
+            stops_completed=0,
+            used_soft=False,
+            used_medium=True,
+            used_hard=False,
+            start_compound="MEDIUM",
+            alpha_mean=car1_alpha,
+            alpha_std=0.2,
+            beta_mean=0.07,
+            beta_std=0.015,
+            alpha_beta_cov=-0.001,
+            unserved_penalty_s=car1_penalty_s,
+        ),
+        SimCarInitialState(
+            driver_number=2,
+            driver_code="CAR2",
+            team_name="TeamB",
+            lap_number=10,
+            cum_time_s=0.6,
+            compound="MEDIUM",
+            tyre_age=10,
+            stint_number=1,
+            stops_completed=0,
+            used_soft=False,
+            used_medium=True,
+            used_hard=False,
+            start_compound="MEDIUM",
+            alpha_mean=car2_alpha,
+            alpha_std=0.2,
+            beta_mean=0.07,
+            beta_std=0.015,
+            alpha_beta_cov=-0.001,
+            unserved_penalty_s=0.0,
+        ),
+        SimCarInitialState(
+            driver_number=3,
+            driver_code="CAR3",
+            team_name="TeamC",
+            lap_number=10,
+            cum_time_s=3.5,
+            compound="HARD",
+            tyre_age=10,
+            stint_number=1,
+            stops_completed=0,
+            used_soft=False,
+            used_medium=False,
+            used_hard=True,
+            start_compound="HARD",
+            alpha_mean=90.5,
+            alpha_std=0.2,
+            beta_mean=0.05,
+            beta_std=0.015,
+            alpha_beta_cov=-0.001,
+            unserved_penalty_s=0.0,
+        ),
+    ]
+    return SimInitialGrid(
+        session_key=9901,
+        year=2025,
+        circuit="TestCircuit",
+        decision_lap=10,
+        total_laps=35,
+        track_temp=34.0,
+        rainfall=0,
+        circuit_overtake_rate=circuit_overtake_rate,
+        circuit_sc_rate=0.02,
+        pit_lane_loss_s=22.0,
+        out_lap_penalty_s=1.8,
+        pit_stop_std_s=0.5,
+        out_lap_penalty_std_s=0.4,
+        fuel_burn_s_per_lap=0.06,
+        obs_std_s=0.25,
+        sc_base_per_lap=0.02,
+        compound_offset_vs_medium={"SOFT": -0.35, "MEDIUM": 0.0, "HARD": 0.35},
+        pooled_compound_slope_mean={"SOFT": 0.11, "MEDIUM": 0.07, "HARD": 0.04},
+        pooled_compound_slope_std={"SOFT": 0.02, "MEDIUM": 0.02, "HARD": 0.02},
+        cars=cars,
+    )
+
+
+def test_build_sim_grid_strictly_causal_under_future_mutation() -> None:
+    """Mutating any laps or pit stops after decision_lap cutoff leaves SimInitialGrid identical."""
+    priors = _dummy_priors()
+    race_orig = _build_synthetic_race(session_key=9101, total_laps=24)
+    decision_lap = 10
+    cutoff_ts = next(
+        lp.finish_ts
+        for lp in race_orig.laps
+        if lp.driver_number == 1 and lp.lap_number == decision_lap
+    )
+
+    mut_laps = [
+        (
+            replace(
+                lp,
+                lap_duration=lp.lap_duration + 18.0,
+                finish_ts=lp.finish_ts + 18.0,
+                track_temp=60.0,
+                rainfall=1,
+                compound="WET",
+            )
+            if lp.finish_ts > cutoff_ts
+            else lp
+        )
+        for lp in race_orig.laps
+    ]
+    race_mut = RaceData(
+        spec=race_orig.spec,
+        total_laps=race_orig.total_laps,
+        laps=mut_laps,
+        pits=[p for p in race_orig.pits if p.pit_ts + p.lane_duration <= cutoff_ts],
+    )
+
+    grid_orig = build_sim_grid_at_lap(race_orig, priors, decision_lap=decision_lap, target_driver=1)
+    grid_mut = build_sim_grid_at_lap(race_mut, priors, decision_lap=decision_lap, target_driver=1)
+    assert grid_orig == grid_mut
+    assert len(grid_orig.cars) == 6
+    assert grid_orig.cars[0].driver_number == 1
+
+
+def test_sim20_conservation_crn_determinism_and_pydantic_contracts() -> None:
+    """Same seed yields bit-identical summaries, valid probability simplex, and rejects NaNs."""
+    grid = _sample_grid()
+    action = TargetPitAction(
+        driver_number=1, pit_lap=16, next_compound="HARD", label="ACTUAL_PIT_LAP_SIMULATED"
+    )
+    res_a = simulate_20car_rollouts(grid, action, n_rollouts=200, seed=77)
+    res_b = simulate_20car_rollouts(grid, action, n_rollouts=200, seed=77)
+
+    assert res_a.model_dump(exclude={"runtime_ms"}) == res_b.model_dump(exclude={"runtime_ms"})
+    assert sum(res_a.finish_pos_probs.values()) == pytest.approx(1.0, abs=1e-9)
+    assert 1.0 <= res_a.p10_finish_pos <= res_a.p50_finish_pos <= res_a.p90_finish_pos <= 3.0
+    assert 0.0 <= res_a.expected_points <= 25.0
+
+    with pytest.raises(ValidationError):
+        SimRolloutSummary.model_validate(
+            {**res_a.model_dump(), "finish_pos_probs": {1: 0.4, 2: 0.2}}
+        )
+    with pytest.raises(ValidationError):
+        SimRolloutSummary.model_validate({**res_a.model_dump(), "expected_points": math.nan})
+    with pytest.raises(ValidationError):
+        SimCarInitialState.model_validate({**grid.cars[0].model_dump(), "unexpected": 1})
+
+
+def test_unserved_penalty_and_traffic_blocking_affect_finishing_outcomes() -> None:
+    """Unserved time penalties slow the penalized car and low pass-rate tracks create delay."""
+    grid_clean = _sample_grid(car1_penalty_s=0.0)
+    grid_pen = _sample_grid(car1_penalty_s=10.0)
+    action = TargetPitAction(driver_number=1, pit_lap=15, next_compound="HARD")
+
+    res_clean = simulate_20car_rollouts(grid_clean, action, n_rollouts=300, seed=19)
+    res_pen = simulate_20car_rollouts(grid_pen, action, n_rollouts=300, seed=19)
+    assert res_pen.expected_finish_pos > res_clean.expected_finish_pos
+    assert res_pen.expected_gap_to_winner_s > res_clean.expected_gap_to_winner_s + 2.0
+
+    # Fast car 2 starting 0.6s behind slow car 1 on a Monaco-like track must suffer traffic delay.
+    grid_monaco = _sample_grid(circuit_overtake_rate=0.005, car1_alpha=92.5, car2_alpha=90.0)
+    grid_open = _sample_grid(circuit_overtake_rate=0.55, car1_alpha=92.5, car2_alpha=90.0)
+    stay_c2 = TargetPitAction(driver_number=2, pit_lap=None, next_compound=None)
+    res_monaco = simulate_20car_rollouts(
+        grid_monaco, stay_c2, horizon_end_lap=18, n_rollouts=300, seed=19
+    )
+    res_open = simulate_20car_rollouts(
+        grid_open, stay_c2, horizon_end_lap=18, n_rollouts=300, seed=19
+    )
+    assert res_monaco.expected_traffic_delay_s > res_open.expected_traffic_delay_s + 0.5
+
+
+def test_pit_window_regret_curve_and_sensitivity_decomposition() -> None:
+    """Regret curve pins zero regret at best_pit_lap and produces 5 sensitivity perturbations."""
+    grid = _sample_grid()
+    curve = sweep_pit_window_regret(
+        grid,
+        driver_number=1,
+        candidate_pit_laps=[13, 15, 17, 19],
+        next_compound="HARD",
+        actual_pit_lap=15,
+        n_rollouts=150,
+        seed=42,
+        include_sensitivity=True,
+    )
+    assert len(curve.options) == 4
+    assert min(curve.regret_points_by_option) == pytest.approx(0.0)
+    assert all(r >= 0.0 for r in curve.regret_points_by_option)
+    actual_i = next(i for i, o in enumerate(curve.options) if o.candidate_pit_lap == 15)
+    assert curve.prob_better_pos_than_actual_by_option[actual_i] == 0.0
+    assert len(curve.sensitivity) == 5
+
+    # Undercut pair probability returns valid probability in [0, 1].
+    p_uc, gap_uc = simulate_undercut_pair_probability(
+        grid,
+        driver_b=2,
+        driver_a=1,
+        pit_lap_b=12,
+        pit_lap_a=14,
+        comp_b_new="HARD",
+        n_rollouts=100,
+        seed=11,
+    )
+    assert 0.0 <= p_uc <= 1.0
+    assert math.isfinite(gap_uc)
+
+
+def test_evaluate_undercut_benchmark_runs_end_to_end_on_synthetic_races() -> None:
+    """evaluate_undercut_benchmark compares UB0, UM1, and UM2_Sim20Coupled across regimes."""
+    priors = _dummy_priors()
+    train_races = [
+        _build_synthetic_race(
+            session_key=9201 + i,
+            split="train_2024",
+            total_laps=24,
+            pit_plan={
+                1: (13, "HARD"),
+                2: (11, "HARD"),
+                3: (12, "MEDIUM"),
+                4: (10, "HARD"),
+                5: (15, "MEDIUM"),
+                6: (13, "MEDIUM"),
+            },
+        )
+        for i in range(3)
+    ]
+    eval_races = [
+        _build_synthetic_race(
+            session_key=9301,
+            split="holdout_2025",
+            total_laps=24,
+            pit_plan={1: (13, "HARD"), 2: (11, "HARD"), 3: (12, "MEDIUM"), 4: (10, "HARD")},
+        )
+    ]
+    report = evaluate_undercut_benchmark(
+        train_races,
+        {"holdout_2025": eval_races},
+        priors,
+        sim_models=SimModelBundle(),
+        sim_rollouts=50,
+    )
+    assert isinstance(report["n_train"], int)
+    assert report["n_train"] >= 5
+    splits = report["splits"]
+    assert isinstance(splits, dict)
+    holdout = splits["holdout_2025"]
+    overall = holdout["overall"]
+    assert overall["n"] >= 2
+    assert set(overall["models"]) == {
+        "BaseRate",
+        "UB0_LogisticPreGap",
+        "UM1_CausalPhysicsRaw",
+        "UM1_CausalPhysicsCalibrated",
+        "UM2_Sim20Coupled",
+    }
