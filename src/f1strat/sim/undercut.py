@@ -12,10 +12,18 @@ from scipy.stats import norm
 
 from f1strat.core.events import LapEvent
 from f1strat.core.penalties import CausalPenaltyTracker
-from f1strat.core.types import RaceData
+from f1strat.core.types import DRY_COMPOUNDS, RaceData
 from f1strat.ingest.loader import build_event_stream
 from f1strat.ingest.practice import load_practice_priors
+from f1strat.metrics import brier_score, cluster_bootstrap_binary_diff, log_loss_score
 from f1strat.models.pace_bayes import HierarchicalOnlineForecaster, PriorParams
+from f1strat.models.pit_policy import DryCompound
+from f1strat.sim.sim20 import (
+    SimInitialGrid,
+    SimModelBundle,
+    build_sim_grid_at_lap,
+    simulate_undercut_pair_probability,
+)
 
 
 @dataclass(frozen=True)
@@ -43,6 +51,8 @@ class UndercutCase:
     um1_pred_gap_mean: float
     um1_pred_gap_std: float
     um1_prob_raw: float
+    has_rain: bool = False
+    is_dry_compounds: bool = True
 
 
 def extract_and_score_undercut_cases(
@@ -255,6 +265,12 @@ def extract_and_score_undercut_cases(
                         um1_pred_gap_mean=pred_post_gap,
                         um1_pred_gap_std=pred_std,
                         um1_prob_raw=prob_raw,
+                        has_rain=race.has_rain,
+                        is_dry_compounds=(
+                            lap_a_prev.compound in DRY_COMPOUNDS
+                            and lp.compound in DRY_COMPOUNDS
+                            and pit_b.compound_after in DRY_COMPOUNDS
+                        ),
                     )
                 )
 
@@ -289,3 +305,220 @@ def fit_logistic(x: np.ndarray, y: np.ndarray, l2: float = 1.0) -> LogisticModel
 
     res = minimize(loss, np.zeros(d + 1), method="BFGS")
     return LogisticModel(weights=res.x[:d], bias=float(res.x[d]), means=means, stds=stds)
+
+
+def _as_dry_compound(name: str) -> DryCompound:
+    u = name.upper()
+    if u == "SOFT":
+        return "SOFT"
+    if u == "MEDIUM":
+        return "MEDIUM"
+    return "HARD"
+
+
+def _score_undercut_cases_sim20(
+    races: list[RaceData],
+    cases: list[UndercutCase],
+    priors: PriorParams,
+    models: SimModelBundle,
+    *,
+    data_dir: Path | None = None,
+    n_rollouts: int = 200,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Run coupled 20-car Monte Carlo simulation for each undercut case strictly causally."""
+    race_by_key = {r.spec.session_key: r for r in races}
+    grid_cache: dict[tuple[int, int, int], SimInitialGrid] = {}
+    probs = np.empty(len(cases), dtype=float)
+    gaps = np.empty(len(cases), dtype=float)
+
+    for idx, case in enumerate(cases):
+        race = race_by_key[case.session_key]
+        dec_lap = case.pit_lap_b - 1
+        cache_key = (case.session_key, case.driver_b, dec_lap)
+        grid = grid_cache.get(cache_key)
+        if grid is None:
+            ov_rate = (
+                models.overtake.circuit_pass_rates.get(
+                    race.circuit, models.overtake.global_pass_rate
+                )
+                if models.overtake is not None
+                else 0.08
+            )
+            sc_rate = (
+                models.sc_hazard.circuit_sc_rates.get(race.circuit, models.sc_hazard.global_sc_rate)
+                if models.sc_hazard is not None
+                else 0.03
+            )
+            grid = build_sim_grid_at_lap(
+                race,
+                priors,
+                decision_lap=dec_lap,
+                target_driver=case.driver_b,
+                data_dir=data_dir,
+                circuit_overtake_rate=ov_rate,
+                circuit_sc_rate=sc_rate,
+                use_practice_priors=True,
+            )
+            grid_cache[cache_key] = grid
+
+        dn_present = {c.driver_number for c in grid.cars}
+        if case.driver_b in dn_present and case.driver_a in dn_present:
+            p_sim, g_sim = simulate_undercut_pair_probability(
+                grid,
+                driver_b=case.driver_b,
+                driver_a=case.driver_a,
+                pit_lap_b=case.pit_lap_b,
+                pit_lap_a=case.pit_lap_a,
+                comp_b_new=_as_dry_compound(case.comp_b_new),
+                comp_a_new=None,
+                models=models,
+                n_rollouts=n_rollouts,
+                seed=19 + idx,
+            )
+            probs[idx] = p_sim
+            gaps[idx] = g_sim
+        else:
+            probs[idx] = case.um1_prob_raw
+            gaps[idx] = case.um1_pred_gap_mean
+    return probs, gaps
+
+
+def evaluate_undercut_benchmark(
+    train_races: list[RaceData],
+    eval_splits: dict[str, list[RaceData]],
+    priors: PriorParams,
+    *,
+    data_dir: Path | None = None,
+    sim_models: SimModelBundle | None = None,
+    sim_rollouts: int = 200,
+) -> dict[str, object]:
+    """Settle undercut probability models (UB0, UM1, UM2_Sim20) across unseen splits and regimes."""
+    train_cases = extract_and_score_undercut_cases(
+        train_races, priors, data_dir=data_dir, use_penalties=True, use_practice_priors=True
+    )
+    if len(train_cases) < 5:
+        return {"n_train": len(train_cases), "warning": "Insufficient training undercut pairs."}
+
+    def _feat_ub0(cs: list[UndercutCase]) -> np.ndarray:
+        return np.array(
+            [[c.pre_gap_s, float(c.delta_laps), float(c.tyre_age_a)] for c in cs],
+            dtype=float,
+        )
+
+    def _feat_um1(cs: list[UndercutCase]) -> np.ndarray:
+        return np.array([[c.um1_pred_gap_mean, c.pre_gap_s] for c in cs], dtype=float)
+
+    y_tr = np.array([1.0 if c.succeeded else 0.0 for c in train_cases], dtype=float)
+    base_rate = float(np.mean(y_tr))
+    ub0 = fit_logistic(_feat_ub0(train_cases), y_tr, l2=1.0)
+    um1_cal = fit_logistic(_feat_um1(train_cases), y_tr, l2=1.0)
+
+    def _summarize_subset(
+        subset_cases: list[UndercutCase],
+        p_sim_all: np.ndarray | None,
+        g_sim_all: np.ndarray | None,
+        mask_idx: list[int],
+    ) -> dict[str, object]:
+        if not subset_cases:
+            return {"n": 0}
+        y = np.array([1.0 if c.succeeded else 0.0 for c in subset_cases], dtype=float)
+        clusters = [f"{c.year}_{c.circuit}_{c.session_key}" for c in subset_cases]
+        p_base = np.full_like(y, base_rate)
+        p_ub0 = ub0.predict_proba(_feat_ub0(subset_cases))
+        p_um1_raw = np.array([c.um1_prob_raw for c in subset_cases], dtype=float)
+        p_um1_cal = um1_cal.predict_proba(_feat_um1(subset_cases))
+        um1_gap_mae = float(
+            np.mean([abs(c.actual_post_gap_s - c.um1_pred_gap_mean) for c in subset_cases])
+        )
+
+        def _m(p: np.ndarray) -> dict[str, float]:
+            return {
+                "n": float(len(y)),
+                "brier": brier_score(y, p),
+                "logloss": log_loss_score(y, p),
+                "accuracy": float(np.mean((p >= 0.5) == (y >= 0.5))),
+            }
+
+        models_out: dict[str, dict[str, float]] = {
+            "BaseRate": _m(p_base),
+            "UB0_LogisticPreGap": _m(p_ub0),
+            "UM1_CausalPhysicsRaw": _m(p_um1_raw),
+            "UM1_CausalPhysicsCalibrated": _m(p_um1_cal),
+        }
+        out: dict[str, object] = {
+            "n": len(subset_cases),
+            "success_rate": float(np.mean(y)),
+            "um1_gap_mae_s": um1_gap_mae,
+            "models": models_out,
+            "boot_um1_cal_minus_ub0": cluster_bootstrap_binary_diff(clusters, y, p_um1_cal, p_ub0),
+            "boot_um1_raw_minus_ub0": cluster_bootstrap_binary_diff(clusters, y, p_um1_raw, p_ub0),
+        }
+        if p_sim_all is not None and g_sim_all is not None:
+            p_sim = p_sim_all[mask_idx]
+            g_sim = g_sim_all[mask_idx]
+            models_out["UM2_Sim20Coupled"] = _m(p_sim)
+            out["um2_gap_mae_s"] = float(
+                np.mean(
+                    [abs(c.actual_post_gap_s - float(g_sim[i])) for i, c in enumerate(subset_cases)]
+                )
+            )
+            out["boot_um2_minus_ub0"] = cluster_bootstrap_binary_diff(clusters, y, p_sim, p_ub0)
+            out["boot_um2_minus_um1_raw"] = cluster_bootstrap_binary_diff(
+                clusters, y, p_sim, p_um1_raw
+            )
+        return out
+
+    splits_out: dict[str, object] = {}
+    all_eval_cases: list[UndercutCase] = []
+    all_p_sim: list[np.ndarray] = []
+    all_g_sim: list[np.ndarray] = []
+
+    for sp_name, races in eval_splits.items():
+        te_cases = extract_and_score_undercut_cases(
+            races, priors, data_dir=data_dir, use_penalties=True, use_practice_priors=True
+        )
+        p_sim: np.ndarray | None = None
+        g_sim: np.ndarray | None = None
+        if sim_models is not None and te_cases:
+            p_sim, g_sim = _score_undercut_cases_sim20(
+                races, te_cases, priors, sim_models, data_dir=data_dir, n_rollouts=sim_rollouts
+            )
+            all_p_sim.append(p_sim)
+            all_g_sim.append(g_sim)
+        all_eval_cases.extend(te_cases)
+
+        all_idx = list(range(len(te_cases)))
+        dry_idx = [i for i, c in enumerate(te_cases) if c.is_dry_compounds and not c.has_rain]
+        wet_idx = [i for i, c in enumerate(te_cases) if not (c.is_dry_compounds and not c.has_rain)]
+        splits_out[sp_name] = {
+            "overall": _summarize_subset(te_cases, p_sim, g_sim, all_idx),
+            "dry_only": _summarize_subset([te_cases[i] for i in dry_idx], p_sim, g_sim, dry_idx),
+            "wet_or_mixed": _summarize_subset(
+                [te_cases[i] for i in wet_idx], p_sim, g_sim, wet_idx
+            ),
+        }
+
+    if len(eval_splits) > 1 and all_eval_cases:
+        comb_p = np.concatenate(all_p_sim) if all_p_sim else None
+        comb_g = np.concatenate(all_g_sim) if all_g_sim else None
+        all_idx = list(range(len(all_eval_cases)))
+        dry_idx = [i for i, c in enumerate(all_eval_cases) if c.is_dry_compounds and not c.has_rain]
+        wet_idx = [
+            i for i, c in enumerate(all_eval_cases) if not (c.is_dry_compounds and not c.has_rain)
+        ]
+        splits_out["combined_unseen"] = {
+            "overall": _summarize_subset(all_eval_cases, comb_p, comb_g, all_idx),
+            "dry_only": _summarize_subset(
+                [all_eval_cases[i] for i in dry_idx], comb_p, comb_g, dry_idx
+            ),
+            "wet_or_mixed": _summarize_subset(
+                [all_eval_cases[i] for i in wet_idx], comb_p, comb_g, wet_idx
+            ),
+        }
+
+    return {
+        "n_train": len(train_cases),
+        "train_success_rate": base_rate,
+        "sim_rollouts": sim_rollouts if sim_models is not None else 0,
+        "splits": splits_out,
+    }

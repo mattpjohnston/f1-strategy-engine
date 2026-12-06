@@ -10,7 +10,7 @@ The `f1strat` library keeps a strictly acyclic, one-level domain package layout 
 - `src/f1strat/core/` holds 100% I/O-agnostic contracts: `types.py` (domain records), `events.py` (`RaceEvent` union), `penalties.py` (causal time, stop/go, and drive-through penalty tracker), and `snapshot.py` (versioned Pydantic `RaceSnapshot` and pit-corrected virtual positions).
 - `src/f1strat/ingest/` holds external OpenF1 boundaries: `manifest.py` (split manifest and local cache discovery), `schemas.py` (Pydantic v2 JSON validators that drop future `lap_end`), `fetch.py` (polite idempotent `httpx` snapshot fetcher), `loader.py` (`load_race` and `build_event_stream`), and `practice.py` (causal FP2/FP1 weekend prior bridge).
 - `src/f1strat/models/` holds strictly causal physics and ML models: `pace_bayes.py` (`B0`, `B1`, team-clustered `M1-v2`), `pace_hybrid.py` (residual GBDT and delayed-feedback Online ACI), `pit_policy.py` (OOF-calibrated multi-agent pit-trigger hazard and dry next-compound policy), `overtake.py` (overtaking probability and blocked-lap traffic delay), and `sc_hazard.py` (dynamic SC/VSC hazard benchmark and regularized baseline).
-- `src/f1strat/sim/` holds counterfactual strategy tools: `undercut.py` (causal undercut extraction and 2-car baseline) and `replay.py` (causal pivot-lap pit-window sweep).
+- `src/f1strat/sim/` holds counterfactual strategy tools: `sim20.py` (vectorized coupled 20-car Monte Carlo simulator with CRN pit-window regret curves and sensitivity decomposition), `undercut.py` (causal undercut extraction and full-archive `UB0`/`UM1`/`UM2` settlement), and `replay.py` (causal pivot-lap pit-window sweep).
 - `src/f1strat/eval/` holds the unified offline benchmark CLI (`python -m f1strat.eval`).
 
 ## Reproduce locally

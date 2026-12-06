@@ -22,7 +22,7 @@ from f1strat.metrics import (
     log_loss_score,
     summarize_points,
 )
-from f1strat.models.overtake import evaluate_overtake_benchmark
+from f1strat.models.overtake import OvertakeModelBundle, evaluate_overtake_benchmark
 from f1strat.models.pace_bayes import (
     CausalForecaster,
     FuelPersistenceForecaster,
@@ -37,12 +37,25 @@ from f1strat.models.pace_hybrid import (
     summarize_hybrid_pace,
 )
 from f1strat.models.pit_policy import (
+    PitPolicyBundle,
     evaluate_compound_choice_benchmark,
     evaluate_pit_trigger_benchmark,
 )
-from f1strat.models.sc_hazard import evaluate_sc_hazard_benchmark
+from f1strat.models.sc_hazard import SCHazardModelBundle, evaluate_sc_hazard_benchmark
 from f1strat.sim.replay import run_causal_case_study
-from f1strat.sim.undercut import UndercutCase, extract_and_score_undercut_cases, fit_logistic
+from f1strat.sim.sim20 import (
+    SimModelBundle,
+    TargetPitAction,
+    build_sim_grid_at_lap,
+    simulate_20car_rollouts,
+    sweep_pit_window_regret,
+)
+from f1strat.sim.undercut import (
+    UndercutCase,
+    evaluate_undercut_benchmark,
+    extract_and_score_undercut_cases,
+    fit_logistic,
+)
 
 DEFAULT_DATA_DIR = Path(__file__).resolve().parents[3] / "data"
 DEFAULT_OUT_DIR = Path(__file__).resolve().parents[3] / "outputs"
@@ -455,11 +468,151 @@ def run_sc_suite(
     return report
 
 
+def run_undercut_suite(
+    races_by_split: dict[SplitName, list[RaceData]],
+    priors: PriorParams,
+    data_dir: Path,
+) -> dict[str, object]:
+    """Settle full-archive undercut battles comparing UB0, UM1, and coupled 20-car UM2."""
+    train = races_by_split["train_2024"]
+    eval_splits = {
+        "holdout_2025": races_by_split["holdout_2025"],
+        "reg_shift_2026": races_by_split["reg_shift_2026"],
+    }
+    print("\n=== UNDERCUT SETTLEMENT: UB0 vs UM1 vs UM2 (Coupled 20-Car Sim) ===", flush=True)
+    pit_b = PitPolicyBundle.fit_from_races(train, priors)
+    ov_b = OvertakeModelBundle.fit_from_races(train, priors)
+    sc_b = SCHazardModelBundle.fit_from_races(train, data_dir=data_dir, horizon=5)
+    sim_models = SimModelBundle(pit_policy=pit_b, overtake=ov_b, sc_hazard=sc_b)
+
+    report = evaluate_undercut_benchmark(
+        train, eval_splits, priors, data_dir=data_dir, sim_models=sim_models, sim_rollouts=200
+    )
+    print(f"Train undercut pairs={report['n_train']}", flush=True)
+    splits = cast(dict[str, dict[str, dict[str, object]]], report["splits"])
+    for sp in ("holdout_2025", "reg_shift_2026", "combined_unseen"):
+        if sp not in splits:
+            continue
+        print(f"  [{sp}]")
+        for regime in ("overall", "dry_only", "wet_or_mixed"):
+            sub = splits[sp][regime]
+            n_sub = cast(int, sub.get("n", 0))
+            if n_sub == 0:
+                continue
+            models = cast(NestedFloatMap, sub["models"])
+            print(f"    ({regime}, N={n_sub}, succ={cast(float, sub['success_rate']):.3f})")
+            for mname in (
+                "BaseRate",
+                "UB0_LogisticPreGap",
+                "UM1_CausalPhysicsRaw",
+                "UM1_CausalPhysicsCalibrated",
+                "UM2_Sim20Coupled",
+            ):
+                if mname not in models:
+                    continue
+                s = models[mname]
+                print(
+                    f"      {mname:28s} | Brier={s['brier']:.4f} "
+                    f"LL={s['logloss']:.4f} Acc={s['accuracy']:.3f}"
+                )
+            b_u1 = cast(FloatMap, sub["boot_um1_cal_minus_ub0"])
+            b_u2 = cast(FloatMap, sub["boot_um2_minus_ub0"])
+            print(
+                f"      UM1_Cal - UB0 LL={b_u1['logloss_diff']:+.4f} "
+                f"[{b_u1['logloss_ci95_lo']:+.4f}, {b_u1['logloss_ci95_hi']:+.4f}] | "
+                f"Brier={b_u1['brier_diff']:+.4f} "
+                f"[{b_u1['brier_ci95_lo']:+.4f}, {b_u1['brier_ci95_hi']:+.4f}]"
+            )
+            print(
+                f"      UM2_Sim - UB0 LL={b_u2['logloss_diff']:+.4f} "
+                f"[{b_u2['logloss_ci95_lo']:+.4f}, {b_u2['logloss_ci95_hi']:+.4f}] | "
+                f"Brier={b_u2['brier_diff']:+.4f} "
+                f"[{b_u2['brier_ci95_lo']:+.4f}, {b_u2['brier_ci95_hi']:+.4f}]"
+            )
+    return report
+
+
+def run_sim20_suite(
+    races_by_split: dict[SplitName, list[RaceData]],
+    priors: PriorParams,
+    data_dir: Path,
+) -> dict[str, object]:
+    """Benchmark coupled 20-car Monte Carlo runtime (<1.5s / 1000 rollouts) and regret curve."""
+    train = races_by_split["train_2024"]
+    print("\n=== SIM20: Coupled 20-Car Monte Carlo Runtime & Regret Benchmark ===", flush=True)
+    pit_b = PitPolicyBundle.fit_from_races(train, priors)
+    ov_b = OvertakeModelBundle.fit_from_races(train, priors)
+    sc_b = SCHazardModelBundle.fit_from_races(train, data_dir=data_dir, horizon=5)
+    sim_models = SimModelBundle(pit_policy=pit_b, overtake=ov_b, sc_hazard=sc_b)
+
+    target_race = next(
+        (r for r in races_by_split["holdout_2025"] if r.spec.session_key == 10014),
+        races_by_split["holdout_2025"][0],
+    )
+    grid = build_sim_grid_at_lap(
+        target_race,
+        priors,
+        decision_lap=11,
+        target_driver=81 if target_race.spec.session_key == 10014 else None,
+        data_dir=data_dir,
+        circuit_overtake_rate=ov_b.circuit_pass_rates.get(
+            target_race.circuit, ov_b.global_pass_rate
+        ),
+        circuit_sc_rate=sc_b.circuit_sc_rates.get(target_race.circuit, sc_b.global_sc_rate),
+    )
+    target_dn = 81 if target_race.spec.session_key == 10014 else grid.cars[0].driver_number
+    trials_ms: list[float] = []
+    for t in range(3):
+        summary = simulate_20car_rollouts(
+            grid,
+            TargetPitAction(
+                driver_number=target_dn,
+                pit_lap=14,
+                next_compound="MEDIUM",
+                label="ACTUAL_PIT_LAP_SIMULATED",
+            ),
+            models=sim_models,
+            n_rollouts=1000,
+            seed=42 + t,
+        )
+        trials_ms.append(summary.runtime_ms)
+    med_ms = float(np.median(trials_ms))
+    print(
+        f"  1,000 full-field rollouts ({len(grid.cars)} cars, "
+        f"{grid.total_laps - grid.decision_lap} laps): "
+        f"trials={[round(x, 1) for x in trials_ms]} ms (median={med_ms:.1f} ms)"
+    )
+
+    curve = sweep_pit_window_regret(
+        grid,
+        driver_number=target_dn,
+        candidate_pit_laps=[12, 13, 14, 15, 16, 17],
+        next_compound="MEDIUM",
+        actual_pit_lap=14,
+        models=sim_models,
+        n_rollouts=500,
+        seed=42,
+        include_sensitivity=True,
+    )
+    print(
+        f"  Regret sweep ({curve.driver_code} L12..L17): "
+        f"best=L{curve.best_pit_lap} (E[pts]={curve.best_expected_points:.2f})"
+    )
+    return {
+        "benchmark_race": f"{target_race.spec.year}_{target_race.circuit}",
+        "n_cars": len(grid.cars),
+        "remaining_laps": grid.total_laps - grid.decision_lap,
+        "rollouts_1000_trials_ms": trials_ms,
+        "rollouts_1000_median_ms": med_ms,
+        "regret_curve": curve.model_dump(),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run reproducible f1strat benchmark suites.")
     parser.add_argument(
         "suite",
-        choices=("pace", "hybrid", "pit", "overtake", "sc", "all"),
+        choices=("pace", "hybrid", "pit", "overtake", "sc", "undercut", "sim20", "all"),
         default="all",
         nargs="?",
         help="Benchmark suite to run (default: all).",
@@ -501,6 +654,10 @@ def main(argv: list[str] | None = None) -> int:
         payload["overtake"] = run_overtake_suite(races_by_split, priors)
     if args.suite in ("sc", "all"):
         payload["sc"] = run_sc_suite(races_by_split, data_dir)
+    if args.suite in ("undercut", "all"):
+        payload["undercut"] = run_undercut_suite(races_by_split, priors, data_dir)
+    if args.suite in ("sim20", "all"):
+        payload["sim20"] = run_sim20_suite(races_by_split, priors, data_dir)
 
     out_path = out_dir / f"eval_{args.suite}_{tag}.json"
     out_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
