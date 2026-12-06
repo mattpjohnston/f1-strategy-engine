@@ -1,20 +1,23 @@
-"""CLI entrypoint for running the f1strat FastAPI + WebSocket replay server."""
+"""CLI entrypoint for running the f1strat Litestar + Granian causal replay server."""
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
-import uvicorn
+from granian import Granian
+from granian.constants import Interfaces
 
-from f1strat.server.app import DEFAULT_DATA_DIR, DEFAULT_WEB_DIR, create_app
+from f1strat.server.app import DEFAULT_DATA_DIR, _resolve_default_web_dir
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run the live f1strat causal replay server.")
+    parser = argparse.ArgumentParser(description="Run the live f1strat Litestar + Granian server.")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
+    parser.add_argument("--workers", type=int, default=1, help="Worker count (default: 1)")
     parser.add_argument(
         "--data-dir",
         type=Path,
@@ -24,12 +27,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--web-dir",
         type=Path,
-        default=DEFAULT_WEB_DIR,
+        default=_resolve_default_web_dir(),
         help="Path to static web frontend directory.",
     )
     args = parser.parse_args(argv)
-    app = create_app(data_dir=args.data_dir, web_dir=args.web_dir)
-    uvicorn.run(app, host=args.host, port=args.port)
+    os.environ["F1STRAT_DATA_DIR"] = str(args.data_dir.resolve())
+    os.environ["F1STRAT_WEB_DIR"] = str(args.web_dir.resolve())
+
+    server = Granian(
+        target="f1strat.server.app:create_default_app",
+        address=args.host,
+        port=args.port,
+        interface=Interfaces.ASGI,
+        workers=max(1, args.workers),
+        factory=True,
+    )
+    server.serve()
     return 0
 
 

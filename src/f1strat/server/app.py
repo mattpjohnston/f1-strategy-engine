@@ -1,14 +1,17 @@
-"""FastAPI HTTP and WebSocket causal replay server wrapping StrategyEngine."""
+"""Litestar + Granian HTTP and WebSocket causal replay server wrapping StrategyEngine."""
 
 from __future__ import annotations
 
 import asyncio
+import mimetypes
+import os
 from pathlib import Path
-from typing import Annotated
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse
-from fastapi.staticfiles import StaticFiles
+from litestar import Litestar, MediaType, WebSocket, get, websocket
+from litestar.datastructures import State
+from litestar.exceptions import HTTPException, WebSocketDisconnect
+from litestar.params import FromPath, FromQuery
+from litestar.response import File, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from f1strat.core.events import LapEvent
@@ -22,6 +25,16 @@ from f1strat.models.pace_bayes import PriorParams, fit_priors
 DEFAULT_DATA_DIR = Path(__file__).resolve().parents[3] / "data"
 DEFAULT_WEB_DIR = Path(__file__).resolve().parents[3] / "web"
 _LIVE_META_TAG = '<meta name="f1strat-live-server" content="true" />'
+
+_MIME_OVERRIDES: dict[str, str] = {
+    ".css": "text/css",
+    ".html": "text/html",
+    ".js": "text/javascript",
+    ".json": "application/json",
+    ".mjs": "text/javascript",
+    ".svg": "image/svg+xml",
+    ".wasm": "application/wasm",
+}
 
 
 class HealthResponse(BaseModel):
@@ -84,15 +97,15 @@ def _inject_live_server_meta(html: str) -> str:
     return f"{_LIVE_META_TAG}\n{html}"
 
 
-def create_app(data_dir: Path | None = None, web_dir: Path | None = None) -> FastAPI:
-    """Construct a FastAPI + WebSocket app serving causal StrategyEngine snapshots."""
-    resolved_data_dir = (data_dir if data_dir is not None else DEFAULT_DATA_DIR).resolve()
-    resolved_web_dir = (web_dir if web_dir is not None else DEFAULT_WEB_DIR).resolve()
+def _resolve_default_web_dir() -> Path:
+    built = DEFAULT_WEB_DIR / "dist" / "client"
+    return built if (built / "index.html").is_file() else DEFAULT_WEB_DIR
 
-    app = FastAPI(
-        title="f1strat Live Causal Replay Server",
-        version=SNAPSHOT_SCHEMA_VERSION,
-    )
+
+def create_app(data_dir: Path | None = None, web_dir: Path | None = None) -> Litestar:
+    """Construct a Litestar HTTP + WebSocket app serving causal StrategyEngine snapshots."""
+    resolved_data_dir = (data_dir if data_dir is not None else DEFAULT_DATA_DIR).resolve()
+    resolved_web_dir = (web_dir if web_dir is not None else _resolve_default_web_dir()).resolve()
 
     priors_cache: PriorParams | None = None
 
@@ -115,7 +128,7 @@ def create_app(data_dir: Path | None = None, web_dir: Path | None = None) -> Fas
     def _find_spec(session_key: int) -> RaceSpec | None:
         return next((s for s in _get_specs() if s.session_key == session_key), None)
 
-    @app.get("/api/health", response_model=HealthResponse)
+    @get("/api/health", sync_to_thread=False)
     def get_health() -> HealthResponse:
         specs = _get_specs()
         return HealthResponse(
@@ -124,7 +137,7 @@ def create_app(data_dir: Path | None = None, web_dir: Path | None = None) -> Fas
             schema_version=SNAPSHOT_SCHEMA_VERSION,
         )
 
-    @app.get("/api/races", response_model=list[CachedRaceSummary])
+    @get("/api/races", sync_to_thread=False)
     def get_races() -> list[CachedRaceSummary]:
         return [
             CachedRaceSummary(
@@ -137,8 +150,8 @@ def create_app(data_dir: Path | None = None, web_dir: Path | None = None) -> Fas
             for s in _get_specs()
         ]
 
-    @app.get("/api/replay/{session_key}/lap/{lap_number}", response_model=RaceSnapshot)
-    def get_replay_at_lap(session_key: int, lap_number: int) -> RaceSnapshot:
+    @get("/api/replay/{session_key:int}/lap/{lap_number:int}", sync_to_thread=False)
+    def get_replay_at_lap(session_key: FromPath[int], lap_number: FromPath[int]) -> RaceSnapshot:
         if lap_number < 1:
             raise HTTPException(status_code=400, detail="lap_number must be >= 1")
         spec = _find_spec(session_key)
@@ -157,18 +170,22 @@ def create_app(data_dir: Path | None = None, web_dir: Path | None = None) -> Fas
             engine.observe(ev)
         return engine.snapshot()
 
-    @app.websocket("/ws/replay/{session_key}")
+    @websocket("/ws/replay/{session_key:int}")
     async def ws_replay_session(
-        websocket: WebSocket,
-        session_key: int,
-        start_lap: Annotated[int, Query(ge=1)] = 1,
-        max_laps: Annotated[int, Query(ge=1, le=100)] = 10,
-        delay_ms: Annotated[int, Query(ge=0, le=1000)] = 0,
+        socket: WebSocket[object, object, State],
+        session_key: FromPath[int],
+        start_lap: FromQuery[int] = 1,
+        max_laps: FromQuery[int] = 10,
+        delay_ms: FromQuery[int] = 0,
     ) -> None:
-        await websocket.accept()
+        clamped_start = max(start_lap, 1)
+        clamped_max = max(1, min(max_laps, 100))
+        clamped_delay = max(0, min(delay_ms, 1000))
+
+        await socket.accept()
         spec = _find_spec(session_key)
         if spec is None:
-            await websocket.close(code=1008, reason=f"Session {session_key} not found")
+            await socket.close(code=1008, reason=f"Session {session_key} not found")
             return
 
         race = load_race(spec, resolved_data_dir)
@@ -181,38 +198,68 @@ def create_app(data_dir: Path | None = None, web_dir: Path | None = None) -> Fas
         try:
             for ev in stream:
                 if isinstance(ev, LapEvent) and ev.lap.lap_number > current_lap:
-                    if current_lap >= start_lap and current_lap > 0:
-                        await websocket.send_text(engine.snapshot().to_json_str())
+                    if current_lap >= clamped_start and current_lap > 0:
+                        await socket.send_text(engine.snapshot().to_json_str())
                         emitted += 1
-                        if emitted >= max_laps:
+                        if emitted >= clamped_max:
                             break
-                        if delay_ms > 0:
-                            await asyncio.sleep(delay_ms / 1000.0)
+                        if clamped_delay > 0:
+                            await asyncio.sleep(clamped_delay / 1000.0)
                     current_lap = ev.lap.lap_number
                 engine.observe(ev)
 
-            if emitted < max_laps and current_lap >= start_lap and current_lap > 0:
-                await websocket.send_text(engine.snapshot().to_json_str())
-            await websocket.close(code=1000)
+            if emitted < clamped_max and current_lap >= clamped_start and current_lap > 0:
+                await socket.send_text(engine.snapshot().to_json_str())
+            await socket.close(code=1000)
         except WebSocketDisconnect:
             return
 
-    def _serve_index_html() -> HTMLResponse:
+    def _serve_index_html() -> Response[str]:
         index_path = resolved_web_dir / "index.html"
         if not index_path.is_file():
             raise HTTPException(status_code=404, detail="Web UI index.html not found")
         raw_html = index_path.read_text(encoding="utf-8")
-        return HTMLResponse(content=_inject_live_server_meta(raw_html))
+        return Response(content=_inject_live_server_meta(raw_html), media_type=MediaType.HTML)
 
-    @app.get("/", response_class=HTMLResponse)
-    def get_index_root() -> HTMLResponse:
+    @get("/", sync_to_thread=False)
+    def get_index_root() -> Response[str]:
         return _serve_index_html()
 
-    @app.get("/index.html", response_class=HTMLResponse)
-    def get_index_file() -> HTMLResponse:
+    @get("/index.html", sync_to_thread=False)
+    def get_index_file() -> Response[str]:
         return _serve_index_html()
 
-    if resolved_web_dir.is_dir():
-        app.mount("/", StaticFiles(directory=str(resolved_web_dir)), name="web_static")
+    @get("/{asset_path:path}", sync_to_thread=False)
+    def get_static_asset(asset_path: FromPath[str]) -> File | Response[str]:
+        clean_rel = asset_path.lstrip("/")
+        if not clean_rel or clean_rel == "index.html":
+            return _serve_index_html()
+        candidate = (resolved_web_dir / clean_rel).resolve()
+        if not candidate.is_relative_to(resolved_web_dir) or not candidate.is_file():
+            raise HTTPException(status_code=404, detail="Asset not found")
+        guessed = _MIME_OVERRIDES.get(
+            candidate.suffix.lower(),
+            mimetypes.guess_type(str(candidate))[0] or "application/octet-stream",
+        )
+        return File(path=candidate, content_disposition_type="inline", media_type=guessed)
 
-    return app
+    return Litestar(
+        route_handlers=[
+            get_health,
+            get_races,
+            get_replay_at_lap,
+            ws_replay_session,
+            get_index_root,
+            get_index_file,
+            get_static_asset,
+        ]
+    )
+
+
+def create_default_app() -> Litestar:
+    """ASGI factory entrypoint used by Granian worker processes."""
+    data_env = os.environ.get("F1STRAT_DATA_DIR")
+    web_env = os.environ.get("F1STRAT_WEB_DIR")
+    data_dir = Path(data_env) if (data_env is not None and data_env != "") else None
+    web_dir = Path(web_env) if (web_env is not None and web_env != "") else None
+    return create_app(data_dir=data_dir, web_dir=web_dir)

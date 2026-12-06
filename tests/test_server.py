@@ -1,4 +1,4 @@
-"""HTTP + WebSocket replay tests for the FastAPI StrategyEngine streaming server."""
+"""HTTP + WebSocket replay tests for the Litestar StrategyEngine streaming server."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from fastapi.testclient import TestClient
+from litestar.testing import TestClient
 
 from f1strat.core.snapshot import RaceSnapshot
 from f1strat.server.app import create_app
@@ -106,37 +106,50 @@ def _write_synthetic_race_dir(root: Path, *, session_key: int = 99999, n_laps: i
 
 
 def test_http_and_websocket_causal_replay_endpoints(tmp_path: Path) -> None:
-    """FastAPI HTTP and WebSocket endpoints stream validated causal RaceSnapshots."""
-    _write_synthetic_race_dir(tmp_path, session_key=99999, n_laps=6)
-    web_dir = Path(__file__).resolve().parents[1] / "web"
-    client = TestClient(create_app(data_dir=tmp_path, web_dir=web_dir))
+    """Litestar HTTP and WebSocket endpoints stream validated causal RaceSnapshots."""
+    race_root = tmp_path / "data"
+    web_root = tmp_path / "web"
+    web_root.mkdir(parents=True)
+    (web_root / "index.html").write_text(
+        "<!doctype html><html><head><title>f1</title></head><body>ok</body></html>",
+        encoding="utf-8",
+    )
+    (web_root / "app.js").write_text("console.log('ready');\n", encoding="utf-8")
+    _write_synthetic_race_dir(race_root, session_key=99999, n_laps=6)
 
-    health = client.get("/api/health")
-    assert health.status_code == 200
-    assert health.json()["status"] == "ok"
-    assert health.json()["cached_races"] == 1
+    with TestClient(app=create_app(data_dir=race_root, web_dir=web_root)) as client:
+        health = client.get("/api/health")
+        assert health.status_code == 200
+        assert health.json()["status"] == "ok"
+        assert health.json()["cached_races"] == 1
 
-    races = client.get("/api/races")
-    assert races.status_code == 200
-    assert len(races.json()) == 1
-    assert races.json()[0]["session_key"] == 99999
+        races = client.get("/api/races")
+        assert races.status_code == 200
+        assert len(races.json()) == 1
+        assert races.json()[0]["session_key"] == 99999
 
-    snap_resp = client.get("/api/replay/99999/lap/5")
-    assert snap_resp.status_code == 200
-    snap = RaceSnapshot.model_validate(snap_resp.json())
-    assert snap.leader_lap == 5
-    assert len(snap.cars) == 3
+        snap_resp = client.get("/api/replay/99999/lap/5")
+        assert snap_resp.status_code == 200
+        snap = RaceSnapshot.model_validate(snap_resp.json())
+        assert snap.leader_lap == 5
+        assert len(snap.cars) == 3
 
-    missing_resp = client.get("/api/replay/77777/lap/2")
-    assert missing_resp.status_code == 404
+        assert client.get("/api/replay/77777/lap/2").status_code == 404
+        assert client.get("/api/replay/99999/lap/0").status_code == 400
 
-    frames: list[RaceSnapshot] = []
-    with client.websocket_connect("/ws/replay/99999?start_lap=2&max_laps=3&delay_ms=0") as ws:
-        for _ in range(3):
-            payload = ws.receive_json()
-            frames.append(RaceSnapshot.model_validate(payload))
-    assert [f.leader_lap for f in frames] == [2, 3, 4]
+        frames: list[RaceSnapshot] = []
+        with client.websocket_connect("/ws/replay/99999?start_lap=2&max_laps=3&delay_ms=0") as ws:
+            for _ in range(3):
+                payload = ws.receive_json()
+                frames.append(RaceSnapshot.model_validate(payload))
+        assert [f.leader_lap for f in frames] == [2, 3, 4]
 
-    index_resp = client.get("/")
-    assert index_resp.status_code == 200
-    assert '<meta name="f1strat-live-server" content="true" />' in index_resp.text
+        index_resp = client.get("/")
+        assert index_resp.status_code == 200
+        assert '<meta name="f1strat-live-server" content="true" />' in index_resp.text
+
+        asset_resp = client.get("/app.js")
+        assert asset_resp.status_code == 200
+        assert "ready" in asset_resp.text
+
+        assert client.get("/../secret.txt").status_code == 404
