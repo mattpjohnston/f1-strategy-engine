@@ -7,7 +7,7 @@ from typing import Literal, Protocol
 
 import numpy as np
 
-from f1strat.data import DRY_COMPOUNDS, LapRecord, RaceData
+from f1strat.core.types import DRY_COMPOUNDS, LapRecord, RaceData
 
 PoolingMode = Literal["none", "flat", "team_adaptive"]
 

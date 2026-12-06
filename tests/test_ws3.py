@@ -9,9 +9,8 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from f1strat.data import LapRecord, RaceData
-from f1strat.manifest import RaceSpec
-from f1strat.ml_overtake import (
+from f1strat.core.types import LapRecord, RaceData, RaceSpec
+from f1strat.models.overtake import (
     BATTLE_FEATURE_NAMES,
     BattleFeatures,
     BattleObservation,
@@ -20,7 +19,7 @@ from f1strat.ml_overtake import (
     extract_battle_observations,
     fit_circuit_overtake_rates,
 )
-from f1strat.models import PriorParams
+from f1strat.models.pace_bayes import PriorParams
 
 
 def _dummy_priors() -> PriorParams:

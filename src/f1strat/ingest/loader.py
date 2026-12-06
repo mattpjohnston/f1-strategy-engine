@@ -3,14 +3,28 @@
 from __future__ import annotations
 
 import bisect
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
 import numpy as np
 
-from f1strat.manifest import RaceSpec
-from f1strat.schemas import (
+from f1strat.core.events import (
+    EVENT_KIND_ORDER,
+    LapEvent,
+    PitEvent,
+    RaceControlEvent,
+    RaceEvent,
+    WeatherEvent,
+)
+from f1strat.core.types import (
+    LapRecord,
+    NeutralizedInterval,
+    PitStopRecord,
+    RaceData,
+    RaceSpec,
+)
+from f1strat.ingest.schemas import (
     RawLapPayload,
     RawPitPayload,
     RawRaceControlPayload,
@@ -22,82 +36,6 @@ from f1strat.schemas import (
     load_stints_json,
     load_weather_json,
 )
-
-Compound = Literal["SOFT", "MEDIUM", "HARD", "INTERMEDIATE", "WET", "UNKNOWN"]
-DRY_COMPOUNDS: frozenset[str] = frozenset({"SOFT", "MEDIUM", "HARD"})
-
-
-@dataclass(frozen=True)
-class LapRecord:
-    session_key: int
-    year: int
-    circuit: str
-    driver_number: int
-    driver_code: str
-    team_name: str
-    lap_number: int
-    start_ts: float
-    finish_ts: float
-    lap_duration: float
-    stint_number: int
-    compound: str
-    stint_lap: int
-    tyre_age: int
-    is_pit_in: bool
-    is_pit_out: bool
-    is_neutralized: bool
-    is_clean: bool
-    gap_ahead_start: float
-    gap_ahead_finish: float
-    track_temp: float
-    air_temp: float
-    rainfall: int
-    race_position_finish: int
-    duration_s1: float | None = None
-    duration_s2: float | None = None
-    duration_s3: float | None = None
-    i1_speed: float | None = None
-    i2_speed: float | None = None
-    st_speed: float | None = None
-
-
-@dataclass(frozen=True)
-class PitStopRecord:
-    session_key: int
-    year: int
-    circuit: str
-    driver_number: int
-    driver_code: str
-    lap_number: int
-    pit_ts: float
-    lane_duration: float
-    stop_duration: float | None
-    is_neutralized: bool
-    compound_before: str
-    compound_after: str
-    tyre_age_before: int
-
-
-@dataclass(frozen=True)
-class NeutralizedInterval:
-    kind: Literal["SC", "VSC", "RED"]
-    start_ts: float
-    end_ts: float
-
-
-@dataclass
-class RaceData:
-    spec: RaceSpec
-    total_laps: int
-    laps: list[LapRecord] = field(default_factory=list)
-    pits: list[PitStopRecord] = field(default_factory=list)
-    neutralized: list[NeutralizedInterval] = field(default_factory=list)
-    has_rain: bool = False
-    median_clean_lap: float = 90.0
-
-    @property
-    def circuit(self) -> str:
-        return self.spec.circuit
 
 
 @dataclass(frozen=True)
@@ -411,3 +349,46 @@ def load_race(spec: RaceSpec, data_dir: Path) -> RaceData:
         has_rain=has_rain,
         median_clean_lap=median_clean,
     )
+
+
+def build_event_stream(race: RaceData, data_dir: Path | None = None) -> list[RaceEvent]:
+    """Build a strictly timestamp-ordered stream of all causal race events from cached JSON."""
+    events: list[RaceEvent] = [LapEvent(event_ts=lp.finish_ts, lap=lp) for lp in race.laps]
+    events.extend(PitEvent(event_ts=p.pit_ts + p.lane_duration, pit=p) for p in race.pits)
+
+    if data_dir is not None:
+        rdir = (
+            data_dir
+            / f"{race.spec.year}_{race.spec.session_key}_{race.spec.circuit.replace(' ', '_')}"
+        )
+        rc_path = rdir / "race_control.json"
+        if rc_path.exists():
+            for row in load_race_control_json(rc_path):
+                if row.date is None:
+                    continue
+                events.append(
+                    RaceControlEvent(
+                        event_ts=row.date.timestamp(),
+                        lap_number=row.lap_number,
+                        category=row.category or "",
+                        flag=row.flag or "",
+                        message=row.message or "",
+                    )
+                )
+        w_path = rdir / "weather.json"
+        if w_path.exists():
+            for w in load_weather_json(w_path):
+                if w.date is None:
+                    continue
+                events.append(
+                    WeatherEvent(
+                        event_ts=w.date.timestamp(),
+                        track_temp=w.track_temperature,
+                        air_temp=w.air_temperature,
+                        rainfall=w.rainfall,
+                        wind_speed=w.wind_speed,
+                    )
+                )
+
+    events.sort(key=lambda e: (e.event_ts, EVENT_KIND_ORDER[e.kind]))
+    return events

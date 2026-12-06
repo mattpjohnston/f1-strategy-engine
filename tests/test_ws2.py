@@ -6,12 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from f1strat.data import LapRecord, load_race
+from f1strat.core.events import LapEvent
+from f1strat.core.types import LapRecord
 from f1strat.engine import StrategyEngine
-from f1strat.events import LapEvent, build_event_stream
-from f1strat.manifest import RACES
-from f1strat.ml_pace import OnlineACI
-from f1strat.models import HierarchicalOnlineForecaster, fit_priors
+from f1strat.ingest.loader import build_event_stream, load_race
+from f1strat.ingest.manifest import RACES
+from f1strat.models.pace_bayes import HierarchicalOnlineForecaster, fit_priors
+from f1strat.models.pace_hybrid import OnlineACI
 
 DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 

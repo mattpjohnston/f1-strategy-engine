@@ -6,8 +6,8 @@ from dataclasses import replace
 
 import numpy as np
 
-from f1strat.data import LapRecord
-from f1strat.models import (
+from f1strat.core.types import LapRecord
+from f1strat.models.pace_bayes import (
     FuelPersistenceForecaster,
     HierarchicalOnlineForecaster,
     OnlineLocalLinearForecaster,
@@ -276,7 +276,7 @@ def test_red_flag_slow_lap_does_not_poison_causal_filter() -> None:
 
 def test_ml_feature_stream_and_aci_are_strictly_causal() -> None:
     """Mutating future laps after cutoff must not change ML features or ACI widths."""
-    from f1strat.ml_pace import CausalFeatureStream, OnlineACI
+    from f1strat.models.pace_hybrid import CausalFeatureStream, OnlineACI
 
     priors = _dummy_priors()
     laps_orig = _synthetic_race_laps()

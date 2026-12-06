@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from f1strat.events import PitEvent, RaceControlEvent, RaceEvent
+from f1strat.core.events import PitEvent, RaceControlEvent, RaceEvent
 
 _PENALTY_RE = re.compile(
     r"(?P<sec>\d+)\s+SECOND\s+(?P<kind>TIME|STOP/GO)\s+PENALTY\s+FOR\s+CAR\s+(?P<car>\d+)",

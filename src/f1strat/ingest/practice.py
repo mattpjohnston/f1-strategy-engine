@@ -12,15 +12,14 @@ from pathlib import Path
 
 import numpy as np
 
-from f1strat.data import DRY_COMPOUNDS
-from f1strat.manifest import RaceSpec
-from f1strat.models import PriorParams
-from f1strat.schemas import (
+from f1strat.core.types import DRY_COMPOUNDS, RaceSpec
+from f1strat.ingest.schemas import (
     RawStintPayload,
     load_laps_json,
     load_practice_meta_json,
     load_stints_json,
 )
+from f1strat.models.pace_bayes import PriorParams
 
 
 @dataclass(frozen=True)

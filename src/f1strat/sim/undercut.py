@@ -10,11 +10,12 @@ from scipy.optimize import minimize
 from scipy.special import expit
 from scipy.stats import norm
 
-from f1strat.data import RaceData
-from f1strat.events import LapEvent, build_event_stream
-from f1strat.models import HierarchicalOnlineForecaster, PriorParams
-from f1strat.penalties import CausalPenaltyTracker
-from f1strat.practice_priors import load_practice_priors
+from f1strat.core.events import LapEvent
+from f1strat.core.penalties import CausalPenaltyTracker
+from f1strat.core.types import RaceData
+from f1strat.ingest.loader import build_event_stream
+from f1strat.ingest.practice import load_practice_priors
+from f1strat.models.pace_bayes import HierarchicalOnlineForecaster, PriorParams
 
 
 @dataclass(frozen=True)

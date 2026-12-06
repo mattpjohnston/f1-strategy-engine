@@ -1,4 +1,4 @@
-"""Workstream 4: Strictly causal dynamic Safety Car and VSC hazard model."""
+"""Strictly causal dynamic Safety Car and VSC hazard models."""
 
 from __future__ import annotations
 
@@ -18,15 +18,15 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from threadpoolctl import threadpool_limits
 
-from f1strat.data import LapRecord, RaceData
-from f1strat.events import (
+from f1strat.core.events import (
     LapEvent,
     PitEvent,
     RaceControlEvent,
     RaceEvent,
     WeatherEvent,
-    build_event_stream,
 )
+from f1strat.core.types import LapRecord, RaceData
+from f1strat.ingest.loader import build_event_stream
 from f1strat.metrics import brier_score, cluster_bootstrap_binary_diff, log_loss_score
 
 SC_FEATURE_NAMES: tuple[str, ...] = (

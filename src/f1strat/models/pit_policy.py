@@ -1,4 +1,4 @@
-"""Workstream 4 (ML-2): Multi-Agent Rival Pit-Trigger Hazard & Next-Compound Policy."""
+"""Multi-agent rival pit-trigger hazard and conditional next-compound policy models."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from threadpoolctl import threadpool_limits
 
-from f1strat.data import DRY_COMPOUNDS, RaceData
+from f1strat.core.types import DRY_COMPOUNDS, RaceData
 from f1strat.metrics import (
     brier_score,
     cluster_bootstrap_binary_diff,
@@ -26,7 +26,7 @@ from f1strat.metrics import (
     log_loss_score,
     multiclass_loss_vectors,
 )
-from f1strat.models import HierarchicalOnlineForecaster, PriorParams
+from f1strat.models.pace_bayes import HierarchicalOnlineForecaster, PriorParams
 
 DryCompound = Literal["SOFT", "MEDIUM", "HARD"]
 DRY_COMPOUND_CLASSES: tuple[DryCompound, ...] = ("SOFT", "MEDIUM", "HARD")
@@ -937,7 +937,7 @@ def _neg_multiclass_log_loss_scorer(
     return -float(np.mean(ll_vec))
 
 
-def run_pit_policy_spike(
+def evaluate_pit_trigger_benchmark(
     train_races: list[RaceData],
     eval_splits: dict[str, list[RaceData]],
     priors: PriorParams,

@@ -6,8 +6,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from f1strat.data import RaceData
-from f1strat.models import HierarchicalOnlineForecaster, PriorParams
+from f1strat.core.types import RaceData
+from f1strat.models.pace_bayes import HierarchicalOnlineForecaster, PriorParams
 
 
 @dataclass(frozen=True)

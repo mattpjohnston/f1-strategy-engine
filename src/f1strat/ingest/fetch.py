@@ -12,7 +12,8 @@ from pathlib import Path
 import httpx
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 
-from f1strat.manifest import ENDPOINTS, RACES, RaceSpec, SplitName
+from f1strat.core.types import RaceSpec, SplitName
+from f1strat.ingest.manifest import ENDPOINTS, RACES
 
 BASE_URL = "https://api.openf1.org/v1"
 DEFAULT_DATA_DIR = Path(__file__).resolve().parents[2] / "data"

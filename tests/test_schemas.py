@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from f1strat.schemas import (
+from f1strat.core.snapshot import CarSnapshot, RaceSnapshot
+from f1strat.ingest.schemas import (
     RawLapPayload,
     RawStintPayload,
     load_drivers_json,
@@ -18,7 +19,6 @@ from f1strat.schemas import (
     load_stints_json,
     load_weather_json,
 )
-from f1strat.snapshot import CarSnapshot, RaceSnapshot
 
 DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 

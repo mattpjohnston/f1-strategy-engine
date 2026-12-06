@@ -9,9 +9,9 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from f1strat.data import LapRecord, PitStopRecord, RaceData
-from f1strat.manifest import RaceSpec
-from f1strat.ml_pit_policy import (
+from f1strat.core.types import LapRecord, PitStopRecord, RaceData, RaceSpec
+from f1strat.models.pace_bayes import PriorParams
+from f1strat.models.pit_policy import (
     ALL_FEATURES,
     COMPOUND_BASELINE_FEATURES,
     COMPOUND_FEATURES,
@@ -25,9 +25,8 @@ from f1strat.ml_pit_policy import (
     PitPolicyPrediction,
     build_pit_hazard_dataset,
     evaluate_compound_choice_benchmark,
-    run_pit_policy_spike,
+    evaluate_pit_trigger_benchmark,
 )
-from f1strat.models import PriorParams
 
 
 def _dummy_priors() -> PriorParams:
@@ -582,7 +581,7 @@ def test_spike_and_compound_benchmark_run_on_synthetic_races() -> None:
         )
     ]
 
-    spike_out = run_pit_policy_spike(train_races, {"holdout_2025": eval_races}, priors)
+    spike_out = evaluate_pit_trigger_benchmark(train_races, {"holdout_2025": eval_races}, priors)
     assert isinstance(spike_out["n_train_car_laps"], int)
     assert isinstance(spike_out["train_pit_rate"], float)
     spike_splits = spike_out["splits"]

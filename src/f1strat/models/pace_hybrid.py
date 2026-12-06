@@ -1,4 +1,4 @@
-"""Spike A: Hybrid Residual GBDT + Online Adaptive Conformal Inference (ACI)."""
+"""Hybrid residual GBDT pace forecaster and delayed-feedback Online ACI."""
 
 from __future__ import annotations
 
@@ -10,9 +10,9 @@ from scipy.stats import norm
 from sklearn.ensemble import HistGradientBoostingRegressor
 from threadpoolctl import threadpool_limits
 
-from f1strat.data import LapRecord, RaceData
+from f1strat.core.types import LapRecord, RaceData
 from f1strat.metrics import HORIZONS, ScoredPoint, cluster_bootstrap_diff, summarize_points
-from f1strat.models import HierarchicalOnlineForecaster, PoolingMode, PriorParams
+from f1strat.models.pace_bayes import HierarchicalOnlineForecaster, PoolingMode, PriorParams
 
 COMPOUND_TO_ID: dict[str, float] = {
     "SOFT": 0.0,
@@ -534,7 +534,7 @@ def evaluate_hybrid_pace(
     )
 
 
-def summarize_spike_a(
+def summarize_hybrid_pace(
     results: dict[str, list[ScoredPoint]],
     aci_summary: dict[int, ACISummary],
 ) -> dict[str, dict[str, dict[str, float]]]:

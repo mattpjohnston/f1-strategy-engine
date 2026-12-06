@@ -14,9 +14,8 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from f1strat.data import LapRecord, NeutralizedInterval, RaceData
-from f1strat.manifest import RaceSpec, SplitName
-from f1strat.ml_sc_hazard import (
+from f1strat.core.types import LapRecord, NeutralizedInterval, RaceData, RaceSpec, SplitName
+from f1strat.models.sc_hazard import (
     SC_FEATURE_NAMES,
     SCHazardFeatures,
     SCHazardModelBundle,

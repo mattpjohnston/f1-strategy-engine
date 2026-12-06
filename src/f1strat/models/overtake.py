@@ -1,4 +1,4 @@
-"""Workstream 3: Strictly causal overtaking probability and traffic-delay ML models."""
+"""Strictly causal overtaking probability and blocked-lap traffic-delay ML models."""
 
 from __future__ import annotations
 
@@ -14,14 +14,14 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from threadpoolctl import threadpool_limits
 
-from f1strat.data import LapRecord, RaceData
+from f1strat.core.types import LapRecord, RaceData
 from f1strat.metrics import (
     brier_score,
     cluster_bootstrap_binary_diff,
     cluster_bootstrap_regression_diff,
     log_loss_score,
 )
-from f1strat.models import HierarchicalOnlineForecaster, PriorParams
+from f1strat.models.pace_bayes import HierarchicalOnlineForecaster, PriorParams
 
 BATTLE_FEATURE_NAMES: tuple[str, ...] = (
     "gap_start_s",

@@ -3,22 +3,9 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
 
-SplitName = Literal["train_2024", "holdout_2025", "reg_shift_2026"]
-
-
-@dataclass(frozen=True)
-class RaceSpec:
-    session_key: int
-    year: int
-    circuit: str
-    date: str
-    split: SplitName
-    notes: str = ""
-
+from f1strat.core.types import RaceSpec, SplitName
 
 # Fixed before inspecting holdout performance.
 RACES: tuple[RaceSpec, ...] = (

@@ -6,11 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from f1strat.data import load_race
-from f1strat.events import LapEvent, RaceControlEvent, build_event_stream
-from f1strat.manifest import RACES
-from f1strat.penalties import CausalPenaltyTracker
-from f1strat.snapshot import compute_pit_corrected_positions
+from f1strat.core.events import LapEvent, RaceControlEvent
+from f1strat.core.penalties import CausalPenaltyTracker
+from f1strat.core.snapshot import compute_pit_corrected_positions
+from f1strat.ingest.loader import build_event_stream, load_race
+from f1strat.ingest.manifest import RACES
 
 DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 
