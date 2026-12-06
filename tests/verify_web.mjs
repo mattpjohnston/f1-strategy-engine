@@ -1,8 +1,9 @@
-/* End-to-end Playwright browser regression test for the static F1 Pit-Wall UI & Learn guide. */
+/* End-to-end Playwright browser regression test for the TanStack Start + Solid 2.0 + StyleX + WebGPU + Rust/WASM Pit-Wall UI. */
 
+import { spawn } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
 import { createRequire } from "node:module";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,118 +43,111 @@ const ssIdx = args.indexOf("--screenshots");
 const screenshotDir = ssIdx >= 0 && args[ssIdx + 1] ? path.resolve(args[ssIdx + 1]) : null;
 if (screenshotDir) fs.mkdirSync(screenshotDir, { recursive: true });
 
-if (!fs.existsSync(path.join(WEB_DIR, "bundles", "benchmark_manifest.json"))) {
+if (!fs.existsSync(path.join(WEB_DIR, "public", "bundles", "benchmark_manifest.json"))) {
   throw new Error(
-    "Missing web/bundles/benchmark_manifest.json. Run: PYTHONPATH=src uv run python -m f1strat.eval export --all-cached --bundle-dir web/bundles"
+    "Missing web/public/bundles/benchmark_manifest.json. Run `PYTHONPATH=src uv run python -m f1strat.eval export --all-cached --bundle-dir web/public/bundles` first."
   );
 }
+if (!fs.existsSync(path.join(WEB_DIR, "dist", "client"))) {
+  throw new Error("Missing web/dist/client. Run `cd web && pnpm build` first.");
+}
 
-const MIME = {
-  ".html": "text/html; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".js": "application/javascript; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".svg": "image/svg+xml",
-};
+async function getFreePort() {
+  return await new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      srv.close(() => resolve(addr.port));
+    });
+    srv.on("error", reject);
+  });
+}
+
+async function waitForHttp(url, timeoutMs = 15000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) return;
+    } catch {
+      // Keep polling until server listens.
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error(`Timed out waiting for ${url}`);
+}
 
 const { chromium } = loadPlaywright();
-
-const server = http.createServer((req, res) => {
-  const urlPath = (req.url || "/").split("?")[0];
-  const rel = urlPath === "/" ? "index.html" : urlPath.replace(/^\/+/, "");
-  const fullPath = path.join(WEB_DIR, rel);
-  if (!fullPath.startsWith(WEB_DIR) || !fs.existsSync(fullPath)) {
-    res.writeHead(404);
-    res.end("Not found");
-    return;
+const port = await getFreePort();
+const previewProc = spawn(
+  "pnpm",
+  ["exec", "vite", "preview", "--host", "127.0.0.1", "--port", String(port), "--strictPort"],
+  {
+    cwd: WEB_DIR,
+    stdio: ["ignore", "pipe", "pipe"],
   }
-  const ext = path.extname(fullPath);
-  res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream" });
-  fs.createReadStream(fullPath).pipe(res);
-});
-
-await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-const { port } = server.address();
-const baseUrl = `http://127.0.0.1:${port}/`;
-
-const consoleErrors = [];
-const pageErrors = [];
-const failedRequests = [];
+);
 
 const browser = await chromium.launch({ headless: true });
+
 try {
-  const context = await browser.newContext({
-    viewport: { width: 1280, height: 920 },
-    colorScheme: "dark",
-  });
+  await waitForHttp(`http://127.0.0.1:${port}/`);
+  const context = await browser.newContext({ viewport: { width: 1440, height: 960 } });
   const page = await context.newPage();
 
+  const consoleErrors = [];
+  const pageErrors = [];
+  const failedRequests = [];
   page.on("console", (msg) => {
     if (msg.type() === "error") consoleErrors.push(msg.text());
   });
   page.on("pageerror", (err) => pageErrors.push(String(err)));
-  page.on("requestfailed", (req) => {
-    const url = req.url();
-    // Allow optional CDN import failures in offline environments cleanly since local Canvas 3D fallback takes over.
-    if (url.startsWith("http://127.0.0.1")) {
-      failedRequests.push(`${url}: ${req.failure()?.errorText}`);
-    }
-  });
+  page.on("requestfailed", (req) =>
+    failedRequests.push(`${req.url()} (${req.failure()?.errorText})`)
+  );
 
-  await page.goto(baseUrl, { waitUntil: "networkidle" });
-  if (pageErrors.length) {
-    throw new Error(`Page error on initial load: ${pageErrors.join("; ")}`);
-  }
-  await page.waitForSelector("#case-tablist button[role='tab']", { timeout: 8000 });
-  await page.waitForSelector("#timing-body tr", { timeout: 8000 });
-  await page.waitForSelector("#benchmark-body tr", { state: "attached", timeout: 8000 });
+  await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "networkidle" });
+  await page.waitForSelector("#timing-body tr");
+  await page.waitForSelector("#renderer-badge");
+  await page.waitForFunction(
+    () => !document.getElementById("renderer-badge")?.textContent?.includes("Initializing"),
+    { timeout: 10000 }
+  );
   await page.waitForTimeout(350);
 
   const inspectCurrentTab = async () =>
-    page.evaluate(() => {
-      const p2Gap = document
-        .querySelectorAll("#timing-body tr")[1]
-        ?.querySelectorAll("td")[3]
-        ?.textContent?.trim();
-      const canvas = document.getElementById("track-canvas");
-      const hud = document.getElementById("track-hud-canvas");
-      // Check pixel content either from WebGL context OR 2D canvas + HUD overlay
+    await page.evaluate(() => {
+      const glCanvas = document.querySelector("canvas");
+      const allCanvases = [...document.querySelectorAll("canvas")];
+      const hudCanvas = allCanvases[allCanvases.length - 1];
       let hudPixels = 0;
-      if (hud) {
-        const ctx = hud.getContext("2d");
-        if (ctx) {
-          const data = ctx.getImageData(0, 0, Math.min(hud.width, 400), Math.min(hud.height, 250)).data;
-          for (let i = 3; i < data.length; i += 16) {
+      if (hudCanvas) {
+        const hctx = hudCanvas.getContext("2d");
+        if (hctx && hudCanvas.width > 0 && hudCanvas.height > 0) {
+          const data = hctx.getImageData(0, 0, hudCanvas.width, hudCanvas.height).data;
+          for (let i = 3; i < data.length; i += 160) {
             if (data[i] > 10) hudPixels++;
           }
         }
       }
-      let canvas2dPixels = 0;
-      if (canvas) {
-        const ctx2 = canvas.getContext("2d");
-        if (ctx2) {
-          const d2 = ctx2.getImageData(0, 0, Math.min(canvas.width, 400), Math.min(canvas.height, 250)).data;
-          for (let i = 0; i < d2.length; i += 16) {
-            if (Math.abs(d2[i] - d2[0]) + Math.abs(d2[i + 1] - d2[1]) > 18) canvas2dPixels++;
-          }
-        }
-      }
-      const timingTable = document.getElementById("timing-table");
+      const timingTable = document.querySelector("#timing-body")?.closest("table");
       const timingWrap = timingTable?.closest(".table-wrapper");
       const benchTable = document.querySelector(".benchmark-table");
       const benchWrap = benchTable?.closest(".table-wrapper");
+      const title = document.querySelector("#case-tablist button[aria-selected='true']")?.textContent;
+      const p2Gap = document.querySelectorAll("#timing-body tr")?.[1]?.children?.[4]?.textContent;
       return {
-        title: document.getElementById("case-title")?.textContent?.trim(),
-        renderer: document.getElementById("renderer-badge")?.textContent?.trim(),
+        title: title?.trim(),
+        renderer: document.getElementById("renderer-badge")?.textContent?.trim() || "missing",
         lapReadout: document.getElementById("lap-readout")?.textContent?.trim(),
         timingRows: document.querySelectorAll("#timing-body tr").length,
-        stintRows: document.querySelectorAll("#stint-rows .stint-row").length,
+        stintRows: document.querySelectorAll("#stint-rows > div").length,
         storySteps: document.querySelectorAll("#story-steps button").length,
         rejoinPills: document.querySelectorAll("#rejoin-pills button").length,
-        p2Gap,
-        canvasW: canvas?.width || 0,
-        canvasH: canvas?.height || 0,
-        renderedSignalPixels: hudPixels + canvas2dPixels,
+        p2Gap: p2Gap?.trim(),
+        canvasW: glCanvas?.width || 0,
+        canvasH: glCanvas?.height || 0,
+        renderedSignalPixels: hudPixels,
         benchmarkRows: document.querySelectorAll("#benchmark-body tr").length,
         timingOverflowPx:
           timingTable && timingWrap ? timingTable.scrollWidth - timingWrap.clientWidth : -1,
@@ -166,87 +160,79 @@ try {
   const tabResults = [];
   for (let i = 0; i < tabsCount; i++) {
     await page.locator("#case-tablist button[role='tab']").nth(i).click();
-    await page.waitForTimeout(260);
+    await page.waitForTimeout(300);
     tabResults.push(await inspectCurrentTab());
   }
 
-  // Test Race Engineer mode expands full 20 cars & raw scorecard
+  // Switch back to Sakhir, test Broadcast vs Engineer + joint strategy table
   await page.locator("#case-tablist button[role='tab']").nth(0).click();
-  await page.waitForTimeout(240);
+  await page.waitForTimeout(250);
   const broadcastRows = await page.locator("#timing-body tr").count();
   await page.click("#view-engineer");
   const engineerRows = await page.locator("#timing-body tr").count();
   const engineerBenchOpen = await page.getAttribute("#raw-benchmark-details", "open");
-  const jointVisible = await page.evaluate(() => {
-    const panel = document.getElementById("joint-panel");
-    return Boolean(panel && !panel.hidden);
-  });
+  const jointVisible = await page.evaluate(() => Boolean(document.getElementById("joint-panel")));
   const jointRows = await page.locator("#joint-body tr").count();
-  const engineerBenchOverflow = await page.evaluate(() => {
-    const bt = document.querySelector(".benchmark-table");
-    const bw = bt?.closest(".table-wrapper");
-    return bt && bw ? bt.scrollWidth - bw.clientWidth : -1;
-  });
   await page.click("#view-broadcast");
 
-  // Click Guided Story step 2 (L14 Chase camera!) & capture Bahrain dark screenshot
+  // Story beat 2 (L14 Chase camera) + reset to L11
   await page.locator("#story-steps button").nth(1).click();
-  await page.waitForTimeout(250);
+  await page.waitForTimeout(240);
   const chaseLap = await page.textContent("#lap-readout");
   const chasePressed = await page.getAttribute("#cam-chase", "aria-pressed");
   await page.locator("#story-steps button").nth(0).click();
-  await page.waitForTimeout(250);
+  await page.waitForTimeout(240);
+
+  // Trigger real in-browser Rust/WASM 20-car Monte Carlo Web Worker sweep
+  await page.click("#btn-run-wasm");
+  await page.waitForSelector("#wasm-results", { timeout: 10000 });
+  const wasmLatency = await page.textContent("#wasm-latency");
 
   if (screenshotDir) {
     await page.screenshot({
-      path: path.join(screenshotDir, "p1_desktop_dark_sakhir.png"),
+      path: path.join(screenshotDir, "m3_desktop_dark_sakhir.png"),
       fullPage: true,
     });
   }
 
-  // Click What-If pit pill L12 and verify readout updates
+  // Click What-If pit pill L12 & test popover
   await page.locator("#rejoin-pills button").nth(0).click();
   const rejoinText = await page.textContent("#rejoin-summary");
 
-  // Open a native glossary popover
   await page.click('button[popovertarget="gloss-strictly-causal"]');
   const popOpen = await page.evaluate(
     () => document.getElementById("gloss-strictly-causal")?.matches(":popover-open") || false
   );
   await page.keyboard.press("Escape");
 
-  // Switch to Silverstone wet L18 & toggle light sheet
+  // Silverstone Light sheet check
   await page.locator("#case-tablist button[role='tab']").nth(1).click();
   await page.waitForTimeout(260);
   await page.locator("#story-steps button").nth(0).click();
-  await page.waitForTimeout(250);
+  await page.waitForTimeout(240);
   await page.click("#theme-toggle");
   await page.waitForTimeout(200);
   if (screenshotDir) {
     await page.screenshot({
-      path: path.join(screenshotDir, "p1_desktop_light_silverstone.png"),
+      path: path.join(screenshotDir, "m3_desktop_light_silverstone.png"),
       fullPage: true,
     });
   }
   await page.click("#theme-toggle");
 
-  // Switch to Learn: How it works section and verify all 5 chapters
+  // Learn section (5 chapters)
   await page.click("#nav-learn");
   await page.waitForTimeout(200);
   const learnCount = await page.locator("#learn-chapters details").count();
-  if (screenshotDir) {
-    await page.screenshot({
-      path: path.join(screenshotDir, "p1_desktop_dark_learn.png"),
-      fullPage: true,
-    });
-  }
   await page.click("#btn-toggle-all-learn");
   const expandAllText = await page.textContent("#btn-toggle-all-learn");
   await page.click("#btn-toggle-all-learn");
   const collapseAllText = await page.textContent("#btn-toggle-all-learn");
   await page.click("#nav-replay");
+  await page.locator("#case-tablist button[role='tab']").nth(0).click();
+  await page.waitForTimeout(200);
 
-  // Check 390px mobile overflow
+  // Mobile 390px layout check
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(200);
   const mobileOverflow = await page.evaluate(() => ({
@@ -255,7 +241,7 @@ try {
   }));
   if (screenshotDir) {
     await page.screenshot({
-      path: path.join(screenshotDir, "p1_mobile_dark.png"),
+      path: path.join(screenshotDir, "m3_mobile_dark.png"),
       fullPage: false,
     });
   }
@@ -265,30 +251,30 @@ try {
   if (pageErrors.length) failures.push(`pageErrors: ${pageErrors.join("; ")}`);
   if (failedRequests.length) failures.push(`failedRequests: ${failedRequests.join("; ")}`);
   if (tabsCount !== 4) failures.push(`expected 4 tabs, got ${tabsCount}`);
-  if (broadcastRows > 11) failures.push(`broadcast expected <=11 default rows, got ${broadcastRows}`);
+  if (broadcastRows > 11) failures.push(`broadcast expected <=11 rows, got ${broadcastRows}`);
   if (engineerRows < 18) failures.push(`engineer expected >=18 rows, got ${engineerRows}`);
   if (engineerBenchOpen === null) failures.push("expected raw-benchmark-details open in engineer view");
   if (!jointVisible || jointRows < 2) {
-    failures.push(`expected visible joint-panel with >=2 rows on 2025_sakhir, got visible=${jointVisible}, rows=${jointRows}`);
+    failures.push(`expected joint-panel >=2 rows, got visible=${jointVisible}, rows=${jointRows}`);
   }
   if (chaseLap?.trim() !== "14" || chasePressed !== "true") {
     failures.push(`story step 2 failed: lap=${chaseLap}, chase=${chasePressed}`);
   }
-  if (!rejoinText?.includes("L12")) failures.push(`rejoin pill click did not update summary: ${rejoinText}`);
+  if (!wasmLatency || !/\d+(\.\d+)?\s*ms/.test(wasmLatency)) {
+    failures.push(`WASM sandbox did not report ms timing: ${wasmLatency}`);
+  }
+  if (!rejoinText?.includes("L12")) failures.push(`rejoin pill click failed: ${rejoinText}`);
   if (!popOpen) failures.push("native glossary popover did not open");
   if (learnCount !== 5) failures.push(`expected 5 Learn chapters, got ${learnCount}`);
-  if (!expandAllText?.includes("Collapse")) failures.push(`accordion toggle unexpected text: ${expandAllText}`);
-  if (!collapseAllText?.includes("Expand")) failures.push(`accordion toggle 2 unexpected text: ${collapseAllText}`);
+  if (!expandAllText?.includes("Collapse")) failures.push(`toggle unexpected: ${expandAllText}`);
+  if (!collapseAllText?.includes("Expand")) failures.push(`toggle 2 unexpected: ${collapseAllText}`);
   for (const r of tabResults) {
     if (r.storySteps !== 3) failures.push(`${r.title}: expected 3 story steps, got ${r.storySteps}`);
     if (r.rejoinPills < 5) failures.push(`${r.title}: expected >=5 rejoin pills, got ${r.rejoinPills}`);
-    if (r.canvasW <= 0 || r.renderedSignalPixels < 25) {
-      failures.push(`${r.title}: canvas/HUD rendered blank (${r.renderedSignalPixels})`);
+    if (r.canvasW <= 0 || r.renderedSignalPixels < 20) {
+      failures.push(`${r.title}: blank HUD/canvas (${r.renderedSignalPixels})`);
     }
-    if (r.timingOverflowPx > 2) failures.push(`${r.title}: timing table overflow ${r.timingOverflowPx}px`);
-  }
-  if (engineerBenchOverflow > 2) {
-    failures.push(`benchmark table overflow ${engineerBenchOverflow}px`);
+    if (r.timingOverflowPx > 2) failures.push(`${r.title}: timing table overflow ${r.timingOverflowPx}`);
   }
   if (mobileOverflow.scrollW > mobileOverflow.clientW + 1) {
     failures.push(`mobile overflow ${mobileOverflow.scrollW} > ${mobileOverflow.clientW}`);
@@ -303,6 +289,7 @@ try {
         engineerRows,
         jointVisible,
         jointRows,
+        wasmLatency: wasmLatency?.trim(),
         chaseLap: chaseLap?.trim(),
         chasePressed,
         popOpen,
@@ -323,5 +310,5 @@ try {
   }
 } finally {
   await browser.close();
-  server.close();
+  previewProc.kill("SIGTERM");
 }

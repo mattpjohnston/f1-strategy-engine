@@ -2,6 +2,14 @@
 data/
 outputs/
 web/bundles/
+web/public/bundles/
+
+# Web build artifacts
+web/node_modules/
+web/dist/
+web/.output/
+web/.tanstack/
+web/.wrangler/
 
 # Python / tooling / Rust targets
 .venv/

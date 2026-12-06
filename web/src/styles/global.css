@@ -1,0 +1,41 @@
+:root {
+  color-scheme: dark light;
+  font-family: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: #080a0f;
+  color: #f3f6fb;
+}
+
+.mono {
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+[popover] {
+  margin: 0;
+}
+
+@supports (transition-behavior: allow-discrete) {
+  [popover]:popover-open {
+    opacity: 1;
+    transform: translateY(0);
+    transition:
+      opacity 140ms ease,
+      transform 140ms ease;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  details.learn-chapter::details-content {
+    transition: opacity 160ms ease;
+  }
+}

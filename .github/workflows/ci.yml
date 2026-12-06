@@ -21,3 +21,39 @@ jobs:
         run: uv run ty check
       - name: Unit and anti-leakage tests
         run: uv run pytest -v
+
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cargo test f1strat-sim-core
+        run: cargo test --manifest-path crates/f1strat-sim-core/Cargo.toml
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Install web dependencies
+        run: pnpm install --frozen-lockfile
+      - name: TypeScript typecheck
+        run: pnpm typecheck
+      - name: Oxlint check
+        run: pnpm lint
+      - name: Oxfmt check
+        run: pnpm format:check
+      - name: Vitest unit tests
+        run: pnpm test
+      - name: TanStack Start + Cloudflare Workers production build
+        run: pnpm build

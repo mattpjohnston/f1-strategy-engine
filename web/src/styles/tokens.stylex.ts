@@ -1,0 +1,43 @@
+import * as stylex from "@stylexjs/stylex";
+
+export const tokens = stylex.defineVars({
+  bgCanvas: "#080a0f",
+  bgSurface: "#10141d",
+  bgElevated: "#171d29",
+  bgPanel: "#0c1018",
+  textPrimary: "#f3f6fb",
+  textMuted: "#98a4b8",
+  textSubtle: "#758299",
+  borderSubtle: "#222b3d",
+  borderStrong: "#32405a",
+  accentRed: "#e8002d",
+  accentCyan: "#27f4d2",
+  accentBlue: "#3b82f6",
+  accentAmber: "#f59e0b",
+  accentGreen: "#22c55e",
+  wallScoredBorder: "#e8002d",
+  wallScoredBg: "rgba(232, 0, 45, 0.08)",
+  wallSimBorder: "#3b82f6",
+  wallSimBg: "rgba(59, 130, 246, 0.09)",
+});
+
+export const lightTheme = stylex.createTheme(tokens, {
+  bgCanvas: "#f4f6fa",
+  bgSurface: "#ffffff",
+  bgElevated: "#eef2f8",
+  bgPanel: "#f8faff",
+  textPrimary: "#111827",
+  textMuted: "#4b5563",
+  textSubtle: "#6b7280",
+  borderSubtle: "#d7dfec",
+  borderStrong: "#aebbd1",
+  accentRed: "#c80025",
+  accentCyan: "#009e86",
+  accentBlue: "#2563eb",
+  accentAmber: "#b45309",
+  accentGreen: "#15803d",
+  wallScoredBorder: "#c80025",
+  wallScoredBg: "rgba(200, 0, 37, 0.05)",
+  wallSimBorder: "#2563eb",
+  wallSimBg: "rgba(37, 99, 235, 0.06)",
+});
