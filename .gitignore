@@ -1,0 +1,11 @@
+# Never commit raw OpenF1/FOM JSON snapshots or generated outputs
+data/
+outputs/
+
+# Python / tooling
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.DS_Store
