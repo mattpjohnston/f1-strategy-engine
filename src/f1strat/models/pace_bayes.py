@@ -48,6 +48,7 @@ class PriorParams:
     out_lap_penalty_std: float
     sc_hazard_per_lap: float
     vsc_hazard_per_lap: float
+    wet_to_dry_pace_gain_s: float = -4.0
 
     def slope_prior(self, circuit: str, compound: str) -> tuple[float, float]:
         key = (circuit, compound)
@@ -304,6 +305,28 @@ def fit_priors(train_races: list[RaceData]) -> PriorParams:
     sc_hazard = float(sc_events / max(total_race_laps, 1))
     vsc_hazard = float(vsc_events / max(total_race_laps, 1))
 
+    wet_dry_deltas: list[float] = []
+    for race in train_races:
+        if not race.has_rain:
+            continue
+        rmap = {(lp.driver_number, lp.lap_number): lp for lp in race.laps}
+        for p in race.pits:
+            if p.compound_before in ("INTERMEDIATE", "WET") and p.compound_after in DRY_COMPOUNDS:
+                pre = rmap.get((p.driver_number, p.lap_number - 1))
+                post = rmap.get((p.driver_number, p.lap_number + 2))
+                if (
+                    pre is not None
+                    and post is not None
+                    and pre.is_clean
+                    and post.is_clean
+                    and pre.compound == p.compound_before
+                    and post.compound == p.compound_after
+                ):
+                    wet_dry_deltas.append(float(post.lap_duration - pre.lap_duration))
+    wet_to_dry_gain = (
+        float(np.clip(np.median(wet_dry_deltas), -6.5, -1.5)) if wet_dry_deltas else -4.0
+    )
+
     # 4. Calibrate empirical horizon residual std for B0 and B1 strictly on training races.
     base_priors = PriorParams(
         fuel_burn_s_per_lap=fuel_burn,
@@ -330,6 +353,7 @@ def fit_priors(train_races: list[RaceData]) -> PriorParams:
         out_lap_penalty_std=out_pen_std,
         sc_hazard_per_lap=sc_hazard,
         vsc_hazard_per_lap=vsc_hazard,
+        wet_to_dry_pace_gain_s=wet_to_dry_gain,
     )
 
     b0_stds = _calibrate_baseline_horizon_stds(train_races, base_priors, "b0")
@@ -360,6 +384,7 @@ def fit_priors(train_races: list[RaceData]) -> PriorParams:
         out_lap_penalty_std=out_pen_std,
         sc_hazard_per_lap=sc_hazard,
         vsc_hazard_per_lap=vsc_hazard,
+        wet_to_dry_pace_gain_s=wet_to_dry_gain,
     )
 
 

@@ -441,3 +441,177 @@ def test_evaluate_undercut_benchmark_runs_end_to_end_on_synthetic_races() -> Non
         "UM1_CausalPhysicsCalibrated",
         "UM2_Sim20Coupled",
     }
+
+
+def test_build_sim_grid_observes_pit_event_before_outlap_finishes() -> None:
+    """build_sim_grid_at_lap updates stops, compound, and gap when PitEvent finishes pre-cutoff."""
+    priors = _dummy_priors()
+    # Car 1 pits at lap 10; PitEvent finishes before Car 2 finishes lap 11, while Car 1 outlap
+    # is still in progress.
+    race = _build_synthetic_race(
+        session_key=9401,
+        split="holdout_2025",
+        total_laps=20,
+        pit_plan={1: (10, "HARD"), 2: (14, "HARD"), 3: (14, "MEDIUM"), 4: (14, "MEDIUM")},
+    )
+    grid = build_sim_grid_at_lap(race, priors, decision_lap=11, target_driver=2)
+    car1 = next(c for c in grid.cars if c.driver_number == 1)
+    assert car1.stops_completed >= 1
+    assert car1.compound == "HARD"
+    assert car1.last_pit_lap == 10
+    assert car1.cum_time_s > 15.0
+
+
+def test_sim20_fresh_tyre_reset_preserves_leader_pace_over_high_deg_midfield() -> None:
+    """Leader preserves fresh-tyre pace over a high-deg midfield car on pit reset."""
+    grid = SimInitialGrid(
+        session_key=9402,
+        year=2025,
+        circuit="TestCircuit",
+        decision_lap=11,
+        total_laps=50,
+        track_temp=34.0,
+        rainfall=0,
+        pit_lane_loss_s=22.0,
+        out_lap_penalty_s=1.6,
+        pit_stop_std_s=0.4,
+        out_lap_penalty_std_s=0.4,
+        fuel_burn_s_per_lap=0.06,
+        obs_std_s=0.20,
+        compound_offset_vs_medium={"SOFT": -0.2, "MEDIUM": 0.0, "HARD": 0.2},
+        pooled_compound_slope_mean={"SOFT": 0.14, "MEDIUM": 0.07, "HARD": 0.04},
+        pooled_compound_slope_std={"SOFT": 0.03, "MEDIUM": 0.03, "HARD": 0.02},
+        cars=[
+            SimCarInitialState(
+                driver_number=1,
+                driver_code="LDR",
+                team_name="TeamA",
+                lap_number=11,
+                cum_time_s=0.0,
+                compound="SOFT",
+                tyre_age=13,
+                stint_number=1,
+                stops_completed=0,
+                used_soft=True,
+                used_medium=False,
+                used_hard=False,
+                start_compound="SOFT",
+                # Current pace at age 13: 97.2 + 0.17 * 13 = 99.41s (faster!).
+                alpha_mean=97.2,
+                alpha_std=0.45,
+                beta_mean=0.17,
+                beta_std=0.04,
+                alpha_beta_cov=-0.015,
+                unserved_penalty_s=0.0,
+            ),
+            SimCarInitialState(
+                driver_number=2,
+                driver_code="MID",
+                team_name="TeamB",
+                lap_number=11,
+                cum_time_s=14.0,
+                compound="SOFT",
+                tyre_age=13,
+                stint_number=1,
+                stops_completed=0,
+                used_soft=True,
+                used_medium=False,
+                used_hard=False,
+                start_compound="SOFT",
+                # Same nominal alpha_mean=97.0, but current pace at age 13 is 97.0+0.25*13=100.25s!
+                alpha_mean=97.0,
+                alpha_std=0.45,
+                beta_mean=0.25,
+                beta_std=0.04,
+                alpha_beta_cov=-0.015,
+                unserved_penalty_s=0.0,
+            ),
+        ],
+    )
+    res = simulate_20car_rollouts(
+        grid,
+        TargetPitAction(driver_number=1, pit_lap=14, next_compound="HARD"),
+        extra_forced_actions={2: (14, "HARD")},
+        n_rollouts=200,
+        seed=42,
+    )
+    assert res.expected_finish_pos < 1.15
+
+
+def test_sim20_wet_to_dry_transition_does_not_penalize_slicks_on_drying_track() -> None:
+    """Switching INTERMEDIATE -> MEDIUM on a drying track beats staying out on old inters."""
+    grid = SimInitialGrid(
+        session_key=9403,
+        year=2025,
+        circuit="TestWetCircuit",
+        decision_lap=39,
+        total_laps=52,
+        track_temp=24.0,
+        rainfall=0,
+        pit_lane_loss_s=22.0,
+        out_lap_penalty_s=1.8,
+        pit_stop_std_s=0.4,
+        out_lap_penalty_std_s=0.4,
+        fuel_burn_s_per_lap=0.06,
+        obs_std_s=0.25,
+        wet_to_dry_pace_gain_s=-5.5,
+        compound_offset_vs_medium={"SOFT": -0.2, "MEDIUM": 0.0, "HARD": 0.2},
+        pooled_compound_slope_mean={"SOFT": 0.08, "MEDIUM": 0.06, "HARD": 0.04},
+        pooled_compound_slope_std={"SOFT": 0.02, "MEDIUM": 0.02, "HARD": 0.02},
+        cars=[
+            SimCarInitialState(
+                driver_number=4,
+                driver_code="NOR",
+                team_name="TeamA",
+                lap_number=39,
+                cum_time_s=0.0,
+                compound="INTERMEDIATE",
+                tyre_age=27,
+                stint_number=2,
+                stops_completed=1,
+                used_soft=False,
+                used_medium=False,
+                used_hard=False,
+                start_compound="INTERMEDIATE",
+                alpha_mean=106.5,
+                alpha_std=0.45,
+                beta_mean=-0.15,
+                beta_std=0.02,
+                alpha_beta_cov=-0.008,
+                unserved_penalty_s=0.0,
+            ),
+            SimCarInitialState(
+                driver_number=27,
+                driver_code="HUL",
+                team_name="TeamB",
+                lap_number=39,
+                cum_time_s=30.0,
+                compound="INTERMEDIATE",
+                tyre_age=28,
+                stint_number=2,
+                stops_completed=1,
+                used_soft=False,
+                used_medium=False,
+                used_hard=False,
+                start_compound="INTERMEDIATE",
+                alpha_mean=107.0,
+                alpha_std=0.45,
+                beta_mean=-0.13,
+                beta_std=0.02,
+                alpha_beta_cov=-0.008,
+                unserved_penalty_s=0.0,
+            ),
+        ],
+    )
+    curve = sweep_pit_window_regret(
+        grid,
+        driver_number=4,
+        candidate_pit_laps=[40, 42, 44, 46],
+        next_compound="MEDIUM",
+        actual_pit_lap=44,
+        n_rollouts=200,
+        seed=42,
+        include_sensitivity=False,
+    )
+    opt_44 = next(o for o in curve.options if o.candidate_pit_lap == 44)
+    assert opt_44.expected_finish_pos < 1.25

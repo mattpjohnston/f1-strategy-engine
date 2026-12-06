@@ -871,12 +871,18 @@ class PitPolicyBundle:
         return np.asarray(np.clip(probs, 0.0, 1.0), dtype=float)
 
     def predict_pit_proba_own(self, x_own: np.ndarray) -> np.ndarray:
-        with threadpool_limits(limits=1, user_api="openmp"):
+        if len(x_own) <= 2000:
+            with threadpool_limits(limits=1, user_api="openmp"):
+                probs = self.pit_own_model.predict_proba(x_own)[:, 1]
+        else:
             probs = self.pit_own_model.predict_proba(x_own)[:, 1]
         return np.asarray(np.clip(probs, 0.0, 1.0), dtype=float)
 
     def predict_pit_proba_full(self, x_full: np.ndarray) -> np.ndarray:
-        with threadpool_limits(limits=1, user_api="openmp"):
+        if len(x_full) <= 2000:
+            with threadpool_limits(limits=1, user_api="openmp"):
+                raw_probs = np.asarray(self.pit_model.predict_proba(x_full)[:, 1], dtype=float)
+        else:
             raw_probs = np.asarray(self.pit_model.predict_proba(x_full)[:, 1], dtype=float)
         calibrated = _apply_platt_scaling(raw_probs, self.pit_logit_scale, self.pit_logit_bias)
         return np.asarray(np.clip(calibrated, 0.0, 1.0), dtype=float)
@@ -889,7 +895,10 @@ class PitPolicyBundle:
         return _align_compound_proba(raw, np.asarray(self.compound_baseline.classes_, dtype=int))
 
     def predict_compound_proba_ml(self, x_comp: np.ndarray) -> np.ndarray:
-        with threadpool_limits(limits=1, user_api="openmp"):
+        if len(x_comp) <= 2000:
+            with threadpool_limits(limits=1, user_api="openmp"):
+                raw = np.asarray(self.compound_model.predict_proba(x_comp), dtype=float)
+        else:
             raw = np.asarray(self.compound_model.predict_proba(x_comp), dtype=float)
         aligned = _align_compound_proba(raw, np.asarray(self.compound_model.classes_, dtype=int))
         return _apply_temperature_scaling(aligned, self.compound_temperature)
