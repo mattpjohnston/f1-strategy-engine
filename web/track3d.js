@@ -3,17 +3,20 @@
 import { getTeamColor, getTrackProfile, sampleSplineAtPhase } from "./tracks.js";
 
 const DEFAULT_CAMERA = { yaw: -0.58, pitch: 0.88, zoom: 1.0 };
+const CHASE_CAMERA = { yaw: 0.25, pitch: 0.62, zoom: 1.38 };
 const TOPDOWN_CAMERA = { yaw: 0.0, pitch: 1.54, zoom: 1.04 };
 
 export class F1TrackStage {
   constructor(canvas, opts = {}) {
     this.canvas = canvas;
+    this.hudCanvas = opts.hudCanvas || null;
     this.ctx = canvas.getContext("2d");
     this.onViewChange = opts.onViewChange || null;
     this.trackSlug = "2025_sakhir";
     this.frame = null;
     this.targetDriverNumber = 81;
     this.pitRejoinPenaltyS = 22.0;
+    this.selectedPitLap = null;
 
     this.mode = "3d";
     this.autoOrbit = false;
@@ -77,12 +80,20 @@ export class F1TrackStage {
   }
 
   setMode(mode) {
-    this.mode = mode === "top" ? "top" : "3d";
-    const preset = this.mode === "top" ? TOPDOWN_CAMERA : DEFAULT_CAMERA;
+    this.mode = mode === "top" ? "top" : mode === "chase" ? "chase" : "3d";
+    const preset =
+      this.mode === "top" ? TOPDOWN_CAMERA : this.mode === "chase" ? CHASE_CAMERA : DEFAULT_CAMERA;
     this.targetCam = { ...preset };
     if (this.reducedMotion.matches) {
       this.cam = { ...preset };
     }
+    this.draw();
+  }
+
+  setRejoinPitLap(pitLap, estDelayS = 0) {
+    this.selectedPitLap = pitLap;
+    const base = getTrackProfile(this.trackSlug).pitLossS || 22.0;
+    this.pitRejoinPenaltyS = base + Math.min(8.0, Math.max(0.0, (estDelayS || 0) * 0.25));
     this.draw();
   }
 
@@ -98,13 +109,13 @@ export class F1TrackStage {
     this.draw();
   }
 
-  updateRaceState({ trackSlug, frame, targetDriverNumber }) {
+  updateRaceState({ trackSlug, frame, targetDriverNumber, pitRejoinPenaltyS }) {
     const trackChanged = this.trackSlug !== trackSlug;
     this.trackSlug = trackSlug;
     this.frame = frame;
     this.targetDriverNumber = targetDriverNumber;
     const prof = getTrackProfile(trackSlug);
-    this.pitRejoinPenaltyS = prof.pitLossS || 22.0;
+    this.pitRejoinPenaltyS = pitRejoinPenaltyS || prof.pitLossS || 22.0;
 
     if (trackChanged) {
       this.leaderPhase = 0.06;

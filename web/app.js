@@ -1,6 +1,7 @@
-/* Static F1 Pit-Wall Telemetry & Replay Inspector (zero external dependencies). */
+/* Static F1 Pit-Wall Telemetry & Replay Inspector (zero external runtime dependencies). */
 
-import { F1TrackStage } from "./track3d.js";
+import { GLOSSARY, LEARN_CHAPTERS, RACE_STORIES } from "./stories.js";
+import { createBestTrackStage } from "./track_three.js";
 import { getTeamColor } from "./tracks.js";
 
 const BUNDLE_BASE = "./bundles";
@@ -14,32 +15,60 @@ const state = {
   playing: false,
   playTimer: null,
   selectedSensKey: "baseline",
+  selectedPitLap: null,
+  activeStoryStep: 0,
+  viewMode: "broadcast", // "broadcast" | "engineer"
+  primaryTab: "replay", // "replay" | "learn"
+  gapMode: "leader", // "leader" | "interval"
+  showAllCars: false,
   trackStage: null,
 };
 
 const els = {
   themeToggle: document.getElementById("theme-toggle"),
+  navReplay: document.getElementById("nav-replay"),
+  navLearn: document.getElementById("nav-learn"),
+  viewBroadcast: document.getElementById("view-broadcast"),
+  viewEngineer: document.getElementById("view-engineer"),
+  liveBadge: document.getElementById("live-badge"),
+  replaySection: document.getElementById("view-replay-section"),
+  learnSection: document.getElementById("view-learn-section"),
+  learnChapters: document.getElementById("learn-chapters"),
+  btnToggleAllLearn: document.getElementById("btn-toggle-all-learn"),
+  glossaryRoot: document.getElementById("glossary-root"),
   tablist: document.getElementById("case-tablist"),
   statusBanner: document.getElementById("status-banner"),
   caseHero: document.getElementById("case-hero"),
   caseTitle: document.getElementById("case-title"),
   caseSubtitle: document.getElementById("case-subtitle"),
   caseMeta: document.getElementById("case-meta"),
+  storyBrief: document.getElementById("story-brief"),
+  storySteps: document.getElementById("story-steps"),
+  storyNote: document.getElementById("story-note"),
   fiaRail: document.getElementById("fia-rail"),
   fiaFlagBadge: document.getElementById("fia-flag-badge"),
   telemetryStrip: document.getElementById("lap-telemetry-strip"),
+  trackStageShell: document.getElementById("track-stage-shell"),
   trackCanvas: document.getElementById("track-canvas"),
+  trackHudCanvas: document.getElementById("track-hud-canvas"),
+  rendererBadge: document.getElementById("renderer-badge"),
   cam3d: document.getElementById("cam-3d"),
+  camChase: document.getElementById("cam-chase"),
   camTop: document.getElementById("cam-top"),
   camOrbit: document.getElementById("cam-orbit"),
   camZoomIn: document.getElementById("cam-zoom-in"),
   camZoomOut: document.getElementById("cam-zoom-out"),
+  rejoinPills: document.getElementById("rejoin-pills"),
+  rejoinSummary: document.getElementById("rejoin-summary"),
   lapSlider: document.getElementById("lap-slider"),
   lapReadout: document.getElementById("lap-readout"),
   lapTotal: document.getElementById("lap-total"),
   eventMarkers: document.getElementById("event-markers"),
+  timingHeadRow: document.getElementById("timing-thead-row"),
   timingBody: document.getElementById("timing-body"),
   stintRows: document.getElementById("stint-rows"),
+  btnGapMode: document.getElementById("btn-gap-mode"),
+  btnShowAllCars: document.getElementById("btn-show-all-cars"),
   btnDecisionLap: document.getElementById("btn-decision-lap"),
   btnPlay: document.getElementById("btn-play"),
   scoredKpis: document.getElementById("scored-kpis"),
@@ -50,15 +79,18 @@ const els = {
   regretTooltip: document.getElementById("regret-tooltip"),
   regretCaption: document.getElementById("regret-caption"),
   regretBody: document.getElementById("regret-body"),
+  jointPanel: document.getElementById("joint-panel"),
+  jointBody: document.getElementById("joint-body"),
   sensList: document.getElementById("sensitivity-list"),
   sensDetail: document.getElementById("sensitivity-detail"),
   benchmarkSub: document.getElementById("benchmark-sub"),
+  benchmarkCards: document.getElementById("benchmark-cards"),
+  rawBenchmarkDetails: document.getElementById("raw-benchmark-details"),
   benchmarkBody: document.getElementById("benchmark-body"),
 };
 
 function setupThemeToggle() {
   const meta = document.querySelector('meta[name="color-scheme"]');
-  const getSystemDark = () => window.matchMedia("(prefers-color-scheme: dark)").matches;
 
   function applyTheme(storedValue) {
     meta.content = storedValue ?? "dark light";
@@ -73,9 +105,7 @@ function setupThemeToggle() {
       currentStored = meta.content === "dark light" ? null : meta.content;
     }
     const renderedDark = currentStored ? currentStored === "dark" : true;
-    const target = renderedDark ? "light" : "dark";
-    const defaultDark = getSystemDark() || !currentStored;
-    const nextStored = target === (defaultDark ? "dark" : "light") ? target : target;
+    const nextStored = renderedDark ? "light" : "dark";
     try {
       localStorage.setItem("color-scheme", nextStored);
     } catch {
@@ -128,11 +158,11 @@ function createSvgEl(tag, attrs = {}, textContent = null) {
   return node;
 }
 
-function positionTooltip(tooltipEl, svgEl, clientX, clientY, htmlText) {
+function positionTooltip(tooltipEl, svgEl, clientX, clientY, text) {
   const rect = svgEl.getBoundingClientRect();
-  tooltipEl.textContent = htmlText;
+  tooltipEl.textContent = text;
   tooltipEl.hidden = false;
-  const x = Math.min(Math.max(8, clientX - rect.left + 12), Math.max(8, rect.width - 240));
+  const x = Math.min(Math.max(8, clientX - rect.left + 12), Math.max(8, rect.width - 260));
   const y = Math.max(8, clientY - rect.top - 38);
   tooltipEl.style.left = `${x}px`;
   tooltipEl.style.top = `${y}px`;
@@ -157,11 +187,128 @@ function formatTrackBadge(status) {
   return "GREEN FLAG";
 }
 
-function renderBenchmarkTable(manifest) {
-  els.benchmarkSub.textContent =
-    `Trained strictly on ${manifest.n_races_train} races (2023 to 2024) and scored out of sample on ` +
-    `${manifest.n_races_2025} unseen 2025 races plus ${manifest.n_races_2026} unseen 2026 regulation-shift races. ` +
-    `1,000 coupled 20-car ML rollouts run in ${manifest.sim20_1000_rollouts_median_ms.toFixed(0)} ms median on CPU.`;
+function renderGlossaryPopovers() {
+  els.glossaryRoot.replaceChildren();
+  for (const item of GLOSSARY) {
+    const pop = document.createElement("div");
+    pop.id = `gloss-${item.id}`;
+    pop.setAttribute("popover", "auto");
+    pop.className = "glossary-popover";
+    const h = document.createElement("h4");
+    h.textContent = item.term;
+    const p = document.createElement("p");
+    p.textContent = item.body;
+    pop.append(h, p);
+    els.glossaryRoot.appendChild(pop);
+  }
+}
+
+function renderLearnChapters() {
+  els.learnChapters.replaceChildren();
+  LEARN_CHAPTERS.forEach((ch, idx) => {
+    const det = document.createElement("details");
+    if (idx === 0) det.open = true;
+
+    const sum = document.createElement("summary");
+    sum.textContent = ch.title;
+    det.appendChild(sum);
+
+    const body = document.createElement("div");
+    body.className = "chapter-body";
+
+    const lead = document.createElement("p");
+    lead.className = "chapter-lead";
+    lead.textContent = ch.lead;
+    body.appendChild(lead);
+
+    const grid = document.createElement("div");
+    grid.className = "chapter-grid";
+    const blocks = [
+      ["First-principles intuition", ch.intuition],
+      ["Real F1 moment", ch.f1Moment],
+      ["Minimal math model", ch.simpleMath],
+      ["Why naive ML fails", ch.naiveFailure],
+    ];
+    for (const [label, text] of blocks) {
+      const box = document.createElement("div");
+      box.className = "chapter-block";
+      const strong = document.createElement("strong");
+      strong.textContent = label;
+      const p = document.createElement("p");
+      p.textContent = text;
+      box.append(strong, p);
+      grid.appendChild(box);
+    }
+    body.appendChild(grid);
+
+    const proof = document.createElement("div");
+    proof.className = "chapter-block";
+    const pStrong = document.createElement("strong");
+    pStrong.textContent = "Measured 86-race verdict";
+    const pText = document.createElement("p");
+    pText.textContent = ch.proof86;
+    proof.append(pStrong, pText);
+    body.appendChild(proof);
+
+    det.appendChild(body);
+    els.learnChapters.appendChild(det);
+  });
+
+  const syncToggleBtn = () => {
+    const items = [...els.learnChapters.querySelectorAll("details")];
+    const allOpen = items.length > 0 && items.every((d) => d.open);
+    els.btnToggleAllLearn.setAttribute("aria-expanded", allOpen ? "true" : "false");
+    els.btnToggleAllLearn.textContent = allOpen ? "Collapse all chapters" : "Expand all chapters";
+  };
+
+  els.learnChapters.addEventListener(
+    "toggle",
+    (ev) => {
+      if (ev.target.matches("details")) syncToggleBtn();
+    },
+    { capture: true }
+  );
+
+  els.btnToggleAllLearn.addEventListener("click", () => {
+    const items = [...els.learnChapters.querySelectorAll("details")];
+    const allOpen = items.every((d) => d.open);
+    for (const d of items) d.open = !allOpen;
+    syncToggleBtn();
+  });
+  syncToggleBtn();
+}
+
+function renderBenchmarkSection(manifest) {
+  els.benchmarkSub.childNodes[0].textContent =
+    `Trained strictly on ${manifest.n_races_train} races (2023 to 2024) and tested blind on ` +
+    `${manifest.n_races_2025} unseen 2025 races plus ${manifest.n_races_2026} unseen 2026 new-car races. ` +
+    `1,000 full 20-car coupled ML rollouts finish in ${manifest.sim20_1000_rollouts_median_ms.toFixed(0)} ms median on CPU. `;
+
+  els.benchmarkCards.replaceChildren();
+  const cards = [
+    [
+      "What worked consistently",
+      "Hybrid tyre-pace + OOF-calibrated rival pit & compound + overtaking models beat naive baselines across both 2025 and 2026 rule shifts.",
+    ],
+    [
+      "Why coupled 20-car sim matters",
+      "On rainy crossovers (`wet_or_mixed`, N=68) and 2026 undercut battles (79.1% accuracy, 0.1538 Brier), traffic + compound dynamics beat regression.",
+    ],
+    [
+      "Where ML lost honestly",
+      "Random Safety Car incidents resisted 10-feature GBDTs (`ML-4 REJECTED`). Keeping regularized priors guarantees honest out-of-sample discipline.",
+    ],
+  ];
+  for (const [title, desc] of cards) {
+    const div = document.createElement("div");
+    div.className = "bench-card";
+    const h4 = document.createElement("h4");
+    h4.textContent = title;
+    const p = document.createElement("p");
+    p.textContent = desc;
+    div.append(h4, p);
+    els.benchmarkCards.appendChild(div);
+  }
 
   els.benchmarkBody.replaceChildren();
   for (const row of manifest.models) {
@@ -175,16 +322,14 @@ function renderBenchmarkTable(manifest) {
     cells.forEach((val, idx) => {
       const td = document.createElement("td");
       td.textContent = val;
-      if (idx === 1 || idx === 2) {
-        td.className = "mono";
-      }
-      if (idx === 3) {
-        td.className = `mono verdict-${row.verdict}`;
-      }
+      if (idx === 1 || idx === 2) td.className = "mono";
+      if (idx === 3) td.className = `mono verdict-${row.verdict}`;
       tr.appendChild(td);
     });
     els.benchmarkBody.appendChild(tr);
   }
+
+  els.rawBenchmarkDetails.open = state.viewMode === "engineer";
 }
 
 function renderTabs(manifest) {
@@ -231,8 +376,87 @@ function renderTabs(manifest) {
   });
 }
 
+function renderStoryPanel(bundle) {
+  const story = RACE_STORIES[bundle.slug];
+  if (!story) {
+    els.storyBrief.textContent = bundle.subtitle;
+    els.storySteps.replaceChildren();
+    els.storyNote.textContent = "";
+    return;
+  }
+  els.storyBrief.textContent = story.brief;
+  els.storyNote.textContent = `Audit takeaway: ${story.verdict}`;
+
+  els.storySteps.replaceChildren();
+  story.steps.forEach((step, idx) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "story-step-btn";
+    if (idx === state.activeStoryStep) {
+      btn.setAttribute("aria-current", "step");
+    }
+    const t = document.createElement("span");
+    t.className = "story-step-title";
+    t.textContent = step.title;
+    const d = document.createElement("span");
+    d.className = "story-step-desc";
+    d.textContent = step.summary;
+    btn.append(t, d);
+
+    btn.addEventListener("click", () => {
+      stopPlayback();
+      state.activeStoryStep = idx;
+      const targetIdx = bundle.lap_timeline.findIndex((f) => f.lap_number === step.lap);
+      if (targetIdx >= 0) state.lapIndex = targetIdx;
+      if (state.trackStage && step.camMode) {
+        state.trackStage.setMode(step.camMode);
+        syncCamButtons(step.camMode);
+      }
+      renderStoryPanel(bundle);
+      renderLapFrame(bundle);
+    });
+    els.storySteps.appendChild(btn);
+  });
+}
+
+function renderRejoinStrip(bundle) {
+  const opts = bundle.regret_curve.options;
+  if (state.selectedPitLap === null || !opts.some((o) => o.candidate_pit_lap === state.selectedPitLap)) {
+    state.selectedPitLap = bundle.regret_curve.best_pit_lap ?? opts[0]?.candidate_pit_lap ?? null;
+  }
+
+  els.rejoinPills.replaceChildren();
+  for (const opt of opts) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "rejoin-pill";
+    const isSel = opt.candidate_pit_lap === state.selectedPitLap;
+    btn.setAttribute("aria-pressed", isSel ? "true" : "false");
+    const isAct = opt.action_label === "ACTUAL_PIT_LAP_SIMULATED";
+    btn.textContent = `Box L${opt.candidate_pit_lap}${isAct ? " (Actual)" : ""}`;
+    btn.addEventListener("click", () => {
+      state.selectedPitLap = opt.candidate_pit_lap;
+      if (state.trackStage) {
+        state.trackStage.setRejoinPitLap(opt.candidate_pit_lap, opt.expected_traffic_delay_s);
+      }
+      renderRejoinStrip(bundle);
+    });
+    els.rejoinPills.appendChild(btn);
+  }
+
+  const chosen = opts.find((o) => o.candidate_pit_lap === state.selectedPitLap) || opts[0];
+  if (chosen) {
+    els.rejoinSummary.textContent =
+      `Counterfactual Box L${chosen.candidate_pit_lap} (${chosen.next_compound ?? "-"}): ` +
+      `Est. finish P${chosen.expected_finish_pos.toFixed(1)} (likely P${Math.round(chosen.p10_finish_pos)}-P${Math.round(chosen.p90_finish_pos)}), ` +
+      `E[pts] ${chosen.expected_points.toFixed(1)}, traffic lost ~${chosen.expected_traffic_delay_s.toFixed(1)}s.`;
+    if (state.trackStage) {
+      state.trackStage.setRejoinPitLap(chosen.candidate_pit_lap, chosen.expected_traffic_delay_s);
+    }
+  }
+}
+
 function renderCausalStintHistory(bundle) {
-  // Strictly causal: inspect ONLY lap_timeline[0..state.lapIndex]. Zero look-ahead past current lap L!
   const endIdx = state.lapIndex;
   const currentFrame = bundle.lap_timeline[endIdx];
   if (!currentFrame) {
@@ -297,9 +521,33 @@ function renderCausalStintHistory(bundle) {
   }
 }
 
+function renderTimingHeader() {
+  const isEng = state.viewMode === "engineer";
+  const headers = [
+    "Driver",
+    "Pos",
+    isEng ? "Pit-corr" : "Virtual",
+    "Tyre / age",
+    state.gapMode === "leader" ? "Gap" : "Int",
+    "Pen",
+    isEng ? "Deg slope" : "Tyre wear",
+    isEng ? "H=+5 pred (±80%)" : "Pace in 5L",
+    isEng ? "Pit prob" : "Box risk",
+  ];
+  els.timingHeadRow.replaceChildren();
+  for (const h of headers) {
+    const th = document.createElement("th");
+    th.scope = "col";
+    th.textContent = h;
+    els.timingHeadRow.appendChild(th);
+  }
+}
+
 function renderLapFrame(bundle) {
   const frame = bundle.lap_timeline[state.lapIndex];
   if (!frame) return;
+
+  renderTimingHeader();
 
   els.lapReadout.textContent = String(frame.lap_number);
   els.lapSlider.value = String(frame.lap_number);
@@ -310,12 +558,13 @@ function renderLapFrame(bundle) {
   syncSliderVars();
 
   els.fiaRail.dataset.status = frame.track_status;
+  els.trackStageShell.dataset.status = frame.track_status;
   els.fiaFlagBadge.textContent = formatTrackBadge(frame.track_status);
 
   const scText =
     frame.sc_hazard_next5 !== null
-      ? `ML-4 SC/VSC next 5L: ${(frame.sc_hazard_next5 * 100).toFixed(1)}%`
-      : "ML-4 SC/VSC next 5L: n/a";
+      ? `Safety Car next 5L: ${(frame.sc_hazard_next5 * 100).toFixed(1)}%`
+      : "Safety Car next 5L: n/a";
   const rainText = frame.rainfall > 0 ? "Wet conditions" : "Dry track";
   els.telemetryStrip.textContent = `Track ${frame.track_temp.toFixed(1)} C (${rainText})  |  ${scText}`;
 
@@ -327,8 +576,15 @@ function renderLapFrame(bundle) {
     });
   }
 
+  const carsToShow =
+    state.viewMode === "engineer" || state.showAllCars
+      ? frame.cars
+      : frame.cars.filter(
+          (c, i) => i < 10 || c.driver_number === bundle.target_driver_number
+        );
+
   els.timingBody.replaceChildren();
-  for (const car of frame.cars) {
+  carsToShow.forEach((car, idx) => {
     const tr = document.createElement("tr");
     if (car.driver_number === bundle.target_driver_number) {
       tr.className = "row-target";
@@ -353,7 +609,7 @@ function renderLapFrame(bundle) {
     tr.appendChild(makeTd("Pos", `P${car.live_position}`, "mono"));
     const pitDelta = car.live_position - car.pit_corrected_position;
     const pitSuffix = pitDelta === 0 ? "" : pitDelta > 0 ? ` (+${pitDelta})` : ` (${pitDelta})`;
-    tr.appendChild(makeTd("Pit-corr", `P${car.pit_corrected_position}${pitSuffix}`, "mono"));
+    tr.appendChild(makeTd("Virtual", `P${car.pit_corrected_position}${pitSuffix}`, "mono"));
 
     const tyreTd = document.createElement("td");
     tyreTd.dataset.label = "Tyre / age";
@@ -366,12 +622,18 @@ function renderLapFrame(bundle) {
     tyreTd.append(`${car.tyre_age}L (${car.stops_completed}S)`);
     tr.appendChild(tyreTd);
 
-    const gapTxt =
-      car.live_position === 1
-        ? "Leader"
-        : car.gap_to_leader_s >= 89.5
-          ? `+${Math.max(1, Math.round(car.gap_to_leader_s / 90))}L`
-          : `+${car.gap_to_leader_s.toFixed(1)}s`;
+    let gapTxt = "Leader";
+    if (car.live_position > 1) {
+      if (state.gapMode === "interval" && idx > 0 && car.gap_to_leader_s < 89.5 && carsToShow[idx - 1].gap_to_leader_s < 89.5) {
+        const diff = Math.max(0, car.gap_to_leader_s - carsToShow[idx - 1].gap_to_leader_s);
+        gapTxt = `+${diff.toFixed(1)}s`;
+      } else {
+        gapTxt =
+          car.gap_to_leader_s >= 89.5
+            ? `+${Math.max(1, Math.round(car.gap_to_leader_s / 90))}L`
+            : `+${car.gap_to_leader_s.toFixed(1)}s`;
+      }
+    }
     tr.appendChild(makeTd("Gap", gapTxt, "mono"));
 
     const penTxt = car.has_unserved_drive_through
@@ -385,13 +647,13 @@ function renderLapFrame(bundle) {
       car.deg_slope_mean !== null
         ? `${car.deg_slope_mean >= 0 ? "+" : ""}${car.deg_slope_mean.toFixed(3)} s/L`
         : "-";
-    tr.appendChild(makeTd("Deg slope", slopeTxt, "mono"));
+    tr.appendChild(makeTd("Wear", slopeTxt, "mono"));
 
     const h5Txt =
       car.pred_lap_h5_s !== null && car.pred_lap_h5_hw80_s !== null
         ? `${car.pred_lap_h5_s.toFixed(2)}s ±${car.pred_lap_h5_hw80_s.toFixed(2)}`
         : "-";
-    tr.appendChild(makeTd("H=+5 pred", h5Txt, "mono"));
+    tr.appendChild(makeTd("Pace in 5L", h5Txt, "mono"));
 
     const pitTxt =
       car.pit_next_lap_prob !== null ? `${(car.pit_next_lap_prob * 100).toFixed(1)}%` : "-";
@@ -399,10 +661,10 @@ function renderLapFrame(bundle) {
       car.pit_next_lap_prob !== null && car.pit_next_lap_prob >= 0.12
         ? "mono pit-high"
         : "mono";
-    tr.appendChild(makeTd("Pit prob", pitTxt, pitCls));
+    tr.appendChild(makeTd("Box risk", pitTxt, pitCls));
 
     els.timingBody.appendChild(tr);
-  }
+  });
 
   renderCausalStintHistory(bundle);
 }
@@ -412,11 +674,15 @@ function renderScoredChart(bundle) {
   const s = bundle.scored_h5_summary;
 
   els.scoredKpis.replaceChildren();
+  const isEng = state.viewMode === "engineer";
   const kpis = [
-    ["Scored clean laps (H=+5)", String(Math.round(s.n_laps ?? 0))],
-    ["M1-v2 MAE", `${(s.mae_m1_s ?? 0).toFixed(3)} s`],
-    ["Hybrid ML MAE", `${(s.mae_hybrid_s ?? 0).toFixed(3)} s`],
-    ["Empirical 80% ACI coverage", `${((s.aci_cov80 ?? 0) * 100).toFixed(1)}%`],
+    ["Clean laps verified", String(Math.round(s.n_laps ?? 0))],
+    [isEng ? "M1-v2 MAE" : "Physics baseline avg error", `${(s.mae_m1_s ?? 0).toFixed(3)} s`],
+    [isEng ? "Hybrid ML MAE" : "Hybrid ML avg error", `${(s.mae_hybrid_s ?? 0).toFixed(3)} s`],
+    [
+      isEng ? "Empirical 80% ACI coverage" : "Inside target 80% band",
+      `${((s.aci_cov80 ?? 0) * 100).toFixed(1)}%`,
+    ],
   ];
   for (const [k, v] of kpis) {
     const wrap = document.createElement("div");
@@ -592,7 +858,7 @@ function renderScoredChart(bundle) {
   );
   els.scoredCaption.textContent =
     `${bundle.target_driver_code} scored strictly ex-ante on ${bundle.title}. ` +
-    `Solid line shows Hybrid H=+5 forecast, shaded band shows 80% online ACI, dots show observed clean laps (hover any dot for exact values).`;
+    `Solid line shows forecast issued 5 laps earlier; hover any dot for exact comparison.`;
 }
 
 function renderRegretSection(bundle) {
@@ -675,6 +941,10 @@ function renderRegretSection(bundle) {
     bar.addEventListener("pointerleave", () => {
       els.regretTooltip.hidden = true;
     });
+    bar.addEventListener("click", () => {
+      state.selectedPitLap = opt.candidate_pit_lap;
+      renderRejoinStrip(bundle);
+    });
     svg.appendChild(bar);
 
     svg.appendChild(
@@ -724,14 +994,13 @@ function renderRegretSection(bundle) {
   );
   els.regretCaption.textContent =
     `Simulated expected FIA points from L${curve.decision_lap} to L${curve.horizon_end_lap} (${curve.n_rollouts} rollouts). ` +
-    `Highlighted bar shows optimal pit lap under ${formatPerturbationLabel(state.selectedSensKey)}.`;
+    `Click any bar to move the pit-rejoin ghost on the 3D circuit.`;
 
   els.regretBody.replaceChildren();
   opts.forEach((opt, i) => {
     const tr = document.createElement("tr");
-    if (opt.candidate_pit_lap === highlightedLap) {
-      tr.className = "row-best";
-    }
+    if (opt.candidate_pit_lap === highlightedLap) tr.className = "row-best";
+
     const th = document.createElement("th");
     th.scope = "row";
     th.className = "mono";
@@ -757,6 +1026,38 @@ function renderRegretSection(bundle) {
     });
     els.regretBody.appendChild(tr);
   });
+
+  // Joint 1-stop vs 2-stop table if present
+  const joint = bundle.joint_strategy_options || [];
+  if (joint.length > 0) {
+    els.jointPanel.hidden = false;
+    els.jointBody.replaceChildren();
+    joint.forEach((j, idx) => {
+      const tr = document.createElement("tr");
+      if (idx === 0) tr.className = "row-best";
+      const th = document.createElement("th");
+      th.scope = "row";
+      th.textContent = j.plan_label;
+      tr.appendChild(th);
+      const cols = [
+        `L${j.stop1_lap} (${j.stop1_compound})`,
+        j.stop2_lap ? `L${j.stop2_lap} (${j.stop2_compound})` : "Stay out",
+        j.expected_finish_pos.toFixed(2),
+        j.expected_points.toFixed(2),
+        `${(j.prob_podium * 100).toFixed(0)}%`,
+        `${j.expected_traffic_delay_s.toFixed(2)}s`,
+      ];
+      cols.forEach((v) => {
+        const td = document.createElement("td");
+        td.className = "mono";
+        td.textContent = v;
+        tr.appendChild(td);
+      });
+      els.jointBody.appendChild(tr);
+    });
+  } else {
+    els.jointPanel.hidden = true;
+  }
 
   els.sensList.replaceChildren();
   const sensOptions = [
@@ -799,10 +1100,18 @@ function renderRegretSection(bundle) {
     `Delta vs baseline: ${dStr} pts  |  Optimal lap shift: ${activeSens.optimal_lap_shift} laps`;
 }
 
+function syncCamButtons(mode) {
+  els.cam3d.setAttribute("aria-pressed", mode === "3d" ? "true" : "false");
+  els.camChase.setAttribute("aria-pressed", mode === "chase" ? "true" : "false");
+  els.camTop.setAttribute("aria-pressed", mode === "top" ? "true" : "false");
+}
+
 function renderCaseBundle(bundle) {
   clearError();
   stopPlayback();
   state.selectedSensKey = "baseline";
+  state.selectedPitLap = bundle.regret_curve.best_pit_lap;
+  state.activeStoryStep = 0;
 
   const heroColor = getTeamColor(bundle.target_team_name);
   els.caseHero.style.setProperty("--hero-team-color", heroColor);
@@ -859,6 +1168,8 @@ function renderCaseBundle(bundle) {
     els.eventMarkers.appendChild(chip);
   }
 
+  renderStoryPanel(bundle);
+  renderRejoinStrip(bundle);
   renderLapFrame(bundle);
   renderScoredChart(bundle);
   renderRegretSection(bundle);
@@ -893,7 +1204,57 @@ async function selectCase(slug) {
   renderCaseBundle(bundle);
 }
 
-function wireControls() {
+async function wireControls() {
+  els.navReplay.addEventListener("click", () => {
+    state.primaryTab = "replay";
+    els.navReplay.setAttribute("aria-pressed", "true");
+    els.navLearn.setAttribute("aria-pressed", "false");
+    els.replaySection.hidden = false;
+    els.learnSection.hidden = true;
+    if (state.trackStage) state.trackStage.resize();
+  });
+
+  els.navLearn.addEventListener("click", () => {
+    stopPlayback();
+    state.primaryTab = "learn";
+    els.navReplay.setAttribute("aria-pressed", "false");
+    els.navLearn.setAttribute("aria-pressed", "true");
+    els.replaySection.hidden = true;
+    els.learnSection.hidden = false;
+  });
+
+  const applyViewMode = (mode) => {
+    state.viewMode = mode;
+    els.viewBroadcast.setAttribute("aria-pressed", mode === "broadcast" ? "true" : "false");
+    els.viewEngineer.setAttribute("aria-pressed", mode === "engineer" ? "true" : "false");
+    els.btnShowAllCars.hidden = mode === "engineer";
+    if (els.rawBenchmarkDetails) {
+      els.rawBenchmarkDetails.open = mode === "engineer";
+    }
+    const bundle = state.cases.get(state.activeSlug);
+    if (bundle) {
+      renderLapFrame(bundle);
+      renderScoredChart(bundle);
+    }
+  };
+  els.viewBroadcast.addEventListener("click", () => applyViewMode("broadcast"));
+  els.viewEngineer.addEventListener("click", () => applyViewMode("engineer"));
+
+  els.btnGapMode.addEventListener("click", () => {
+    state.gapMode = state.gapMode === "leader" ? "interval" : "leader";
+    els.btnGapMode.textContent = state.gapMode === "leader" ? "Gap to leader" : "Interval ahead";
+    const bundle = state.cases.get(state.activeSlug);
+    if (bundle) renderLapFrame(bundle);
+  });
+
+  els.btnShowAllCars.addEventListener("click", () => {
+    state.showAllCars = !state.showAllCars;
+    els.btnShowAllCars.setAttribute("aria-pressed", state.showAllCars ? "true" : "false");
+    els.btnShowAllCars.textContent = state.showAllCars ? "Top 10 focus" : "Show all 20 cars";
+    const bundle = state.cases.get(state.activeSlug);
+    if (bundle) renderLapFrame(bundle);
+  });
+
   els.lapSlider.addEventListener("input", () => {
     stopPlayback();
     const bundle = state.cases.get(state.activeSlug);
@@ -937,35 +1298,57 @@ function wireControls() {
     }, 320);
   });
 
-  const syncCamButtons = (mode) => {
-    els.cam3d.setAttribute("aria-pressed", mode === "3d" ? "true" : "false");
-    els.camTop.setAttribute("aria-pressed", mode === "top" ? "true" : "false");
-  };
-
-  state.trackStage = new F1TrackStage(els.trackCanvas, {
+  const { stage, backend } = await createBestTrackStage(els.trackCanvas, els.trackHudCanvas, {
     onViewChange: syncCamButtons,
   });
+  state.trackStage = stage;
+  els.rendererBadge.textContent = backend === "webgl-three" ? "WebGL 3D" : "Canvas 3D";
 
   els.cam3d.addEventListener("click", () => {
-    state.trackStage.setMode("3d");
+    stage.setMode("3d");
     syncCamButtons("3d");
   });
+  els.camChase.addEventListener("click", () => {
+    stage.setMode("chase");
+    syncCamButtons("chase");
+  });
   els.camTop.addEventListener("click", () => {
-    state.trackStage.setMode("top");
+    stage.setMode("top");
     syncCamButtons("top");
   });
   els.camOrbit.addEventListener("click", () => {
     const next = els.camOrbit.getAttribute("aria-pressed") !== "true";
     els.camOrbit.setAttribute("aria-pressed", next ? "true" : "false");
-    state.trackStage.setAutoOrbit(next);
+    stage.setAutoOrbit(next);
   });
-  els.camZoomIn.addEventListener("click", () => state.trackStage.setZoomDelta(0.14));
-  els.camZoomOut.addEventListener("click", () => state.trackStage.setZoomDelta(-0.14));
+  els.camZoomIn.addEventListener("click", () => stage.setZoomDelta(0.14));
+  els.camZoomOut.addEventListener("click", () => stage.setZoomDelta(-0.14));
+}
+
+async function detectLiveServer() {
+  if (!document.querySelector('meta[name="f1strat-live-server"][content="true"]')) {
+    return;
+  }
+  try {
+    const resp = await fetch("/api/health");
+    if (!resp.ok) return;
+    const data = await resp.json();
+    if (data && data.status === "ok") {
+      els.liveBadge.hidden = false;
+      els.liveBadge.textContent = `LIVE REPLAY SERVER (${data.cached_races} RACES)`;
+    }
+  } catch {
+    // Static bundle hosting mode: keep live server badge hidden cleanly.
+  }
 }
 
 async function init() {
   setupThemeToggle();
-  wireControls();
+  renderGlossaryPopovers();
+  renderLearnChapters();
+  await wireControls();
+  detectLiveServer();
+
   try {
     const resp = await fetch(`${BUNDLE_BASE}/benchmark_manifest.json`);
     if (!resp.ok) {
@@ -973,7 +1356,7 @@ async function init() {
     }
     const manifest = await resp.json();
     state.manifest = manifest;
-    renderBenchmarkTable(manifest);
+    renderBenchmarkSection(manifest);
     renderTabs(manifest);
     if (manifest.case_studies.length > 0) {
       await selectCase(manifest.case_studies[0].slug);
