@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.stats import norm
 from sklearn.ensemble import HistGradientBoostingRegressor
+from threadpoolctl import threadpool_limits
 
 from f1strat.data import LapRecord, RaceData
 from f1strat.evaluate import HORIZONS, ScoredPoint, cluster_bootstrap_diff, summarize_points
@@ -245,10 +246,12 @@ class OnlineACI:
         alpha: float,
         step_size: float = 0.04,
         horizon: int = 1,
+        wet_step_mult: float = 3.0,
     ) -> None:
         self.alpha = alpha
         self.horizon = max(horizon, 1)
         self.step_size = step_size / float(self.horizon)
+        self.wet_step_mult = max(wet_step_mult, 1.0)
         self.q = float(norm.ppf(1.0 - alpha / 2.0))
         self._pending: dict[tuple[int, int], tuple[float, float, float]] = {}
 
@@ -273,7 +276,12 @@ class OnlineACI:
             return
         pred_mean, _, issued_hw = item
         miss = 1.0 if abs(lp.lap_duration - pred_mean) > issued_hw else 0.0
-        self.q = float(np.clip(self.q + self.step_size * (miss - self.alpha), 0.65, 2.8))
+        # Symmetric wet-regime step boost speeds up rain-transition adaptation while keeping
+        # stationary coverage at exact 1 - alpha and leaving dry races untouched.
+        is_wet = lp.rainfall > 0 or lp.compound in ("INTERMEDIATE", "WET")
+        eff_step = self.step_size * self.wet_step_mult if is_wet else self.step_size
+        q_max = 3.5 if is_wet else 2.8
+        self.q = float(np.clip(self.q + eff_step * (miss - self.alpha), 0.65, q_max))
 
 
 @dataclass
@@ -367,16 +375,43 @@ def evaluate_hybrid_pace(
         race_label = f"{race.spec.year}_{race.spec.circuit}"
         aci_by_race[race_label] = {h: ([], [], [], []) for h in HORIZONS}
 
+        # Pass 1: strictly causal feature extraction in lap order (independent of GBDT outputs).
+        built_rows: dict[tuple[int, int], tuple[float, float]] = {}
+        vecs_by_h: dict[int, list[np.ndarray]] = {h: [] for h in HORIZONS}
+        keys_by_h: dict[int, list[tuple[int, int]]] = {h: [] for h in HORIZONS}
+
+        for lp_idx, lp in enumerate(race.laps):
+            stream.observe(lp)
+            if not lp.is_clean:
+                continue
+            for h in HORIZONS:
+                built = stream.build_features(lp, h)
+                if built is None:
+                    continue
+                vec, m1_mean, m1_std = built
+                built_rows[(lp_idx, h)] = (m1_mean, m1_std)
+                vecs_by_h[h].append(vec)
+                keys_by_h[h].append((lp_idx, h))
+
+        # Batch GBDT predictions per race+horizon with 1 OpenMP thread to avoid ~7ms spin-up/row.
+        resid_map: dict[tuple[int, int], float] = {}
+        with threadpool_limits(limits=1, user_api="openmp"):
+            for h in HORIZONS:
+                if not vecs_by_h[h]:
+                    continue
+                preds = bundle.models[h].predict(np.vstack(vecs_by_h[h]))
+                for key, val in zip(keys_by_h[h], preds, strict=True):
+                    resid_map[key] = float(val)
+
+        # Pass 2: exact chronological OnlineACI registration and delayed resolution.
         aci80 = {h: OnlineACI(alpha=0.20, step_size=0.04, horizon=h) for h in HORIZONS}
         aci90 = {h: OnlineACI(alpha=0.10, step_size=0.04, horizon=h) for h in HORIZONS}
 
-        for lp in race.laps:
-            # First resolve any previously issued predictions whose target lap just finished!
+        for lp_idx, lp in enumerate(race.laps):
             for h in HORIZONS:
                 aci80[h].resolve_if_present(lp)
                 aci90[h].resolve_if_present(lp)
 
-            stream.observe(lp)
             if not lp.is_clean:
                 continue
 
@@ -384,12 +419,11 @@ def evaluate_hybrid_pace(
             is_dry = lp.compound in ("SOFT", "MEDIUM", "HARD")
 
             for h in HORIZONS:
-                built = stream.build_features(lp, h)
-                if built is None:
+                item = built_rows.get((lp_idx, h))
+                if item is None:
                     continue
-                vec, m1_mean, m1_std = built
-                resid_hat = float(bundle.models[h].predict(vec.reshape(1, -1))[0])
-                hyb_mean = m1_mean + resid_hat
+                m1_mean, m1_std = item
+                hyb_mean = m1_mean + resid_map[(lp_idx, h)]
 
                 # Register causally with Online ACI BEFORE looking at future outcome
                 hw80 = aci80[h].register(lp.driver_number, lp.lap_number + h, hyb_mean, m1_std)

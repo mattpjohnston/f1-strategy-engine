@@ -12,6 +12,7 @@ from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.metrics import average_precision_score, roc_auc_score
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
+from threadpoolctl import threadpool_limits
 
 from f1strat.data import LapRecord, RaceData
 from f1strat.models import HierarchicalOnlineForecaster, PriorParams
@@ -427,8 +428,9 @@ class OvertakeModelBundle:
     def predict(self, features: BattleFeatures) -> OvertakePrediction:
         """Predict pass probability and expected blocked-lap delay for one battle."""
         x_row = features.to_array().reshape(1, -1)
-        prob = float(np.clip(self.pass_model.predict_proba(x_row)[0, 1], 0.0, 1.0))
-        delay = float(self.delay_model.predict(x_row)[0])
+        with threadpool_limits(limits=1, user_api="openmp"):
+            prob = float(np.clip(self.pass_model.predict_proba(x_row)[0, 1], 0.0, 1.0))
+            delay = float(self.delay_model.predict(x_row)[0])
         return OvertakePrediction(pass_prob=prob, expected_blocked_delay_s=delay)
 
     def predict_pass_proba_baseline(self, x_full: np.ndarray) -> np.ndarray:
@@ -436,7 +438,8 @@ class OvertakeModelBundle:
         return np.asarray(np.clip(probs, 0.0, 1.0), dtype=float)
 
     def predict_pass_proba_ml(self, x_full: np.ndarray) -> np.ndarray:
-        probs = self.pass_model.predict_proba(x_full)[:, 1]
+        with threadpool_limits(limits=1, user_api="openmp"):
+            probs = self.pass_model.predict_proba(x_full)[:, 1]
         return np.asarray(np.clip(probs, 0.0, 1.0), dtype=float)
 
     def predict_delay_baseline(self, x_full: np.ndarray) -> np.ndarray:
@@ -444,7 +447,8 @@ class OvertakeModelBundle:
         return np.asarray(preds, dtype=float)
 
     def predict_delay_ml(self, x_full: np.ndarray) -> np.ndarray:
-        preds = self.delay_model.predict(x_full)
+        with threadpool_limits(limits=1, user_api="openmp"):
+            preds = self.delay_model.predict(x_full)
         return np.asarray(preds, dtype=float)
 
 

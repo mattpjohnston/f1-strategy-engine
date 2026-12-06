@@ -16,6 +16,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, roc_auc_score
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
+from threadpoolctl import threadpool_limits
 
 from f1strat.data import LapRecord, RaceData
 from f1strat.events import (
@@ -509,7 +510,8 @@ class SCHazardModelBundle:
         """Predict SCM1_DynamicHazardGBDT probabilities."""
         if len(x_full) == 0:
             return np.empty(0, dtype=float)
-        probs = self.gbdt_model.predict_proba(x_full)[:, 1]
+        with threadpool_limits(limits=1, user_api="openmp"):
+            probs = self.gbdt_model.predict_proba(x_full)[:, 1]
         return np.asarray(np.clip(probs, 0.0, 1.0), dtype=float)
 
 

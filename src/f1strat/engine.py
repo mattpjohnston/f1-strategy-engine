@@ -10,6 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import assert_never
 
+from threadpoolctl import threadpool_limits
+
 from f1strat.data import LapRecord
 from f1strat.events import LapEvent, PitEvent, RaceControlEvent, RaceEvent, WeatherEvent
 from f1strat.ml_pace import CausalFeatureStream, HybridPaceBundle, OnlineACI
@@ -127,27 +129,30 @@ class StrategyEngine:
         pred_h5_hw80: float | None = None
 
         b1 = self.stream.build_features(lp, 1)
-        if b1 is not None:
-            vec1, m1_mean1, _ = b1
-            r1 = (
-                float(self.hybrid_bundle.models[1].predict(vec1.reshape(1, -1))[0])
-                if self.hybrid_bundle is not None and 1 in self.hybrid_bundle.models
-                else 0.0
-            )
-            pred_h1 = m1_mean1 + r1
-
         b5 = self.stream.build_features(lp, 5)
-        if b5 is not None:
-            vec5, m1_mean5, m1_std5 = b5
-            r5 = (
-                float(self.hybrid_bundle.models[5].predict(vec5.reshape(1, -1))[0])
-                if self.hybrid_bundle is not None and 5 in self.hybrid_bundle.models
-                else 0.0
-            )
-            pred_h5 = m1_mean5 + r5
-            pred_h5_hw80 = self._aci_h5.register(
-                lp.driver_number, lp.lap_number + 5, pred_h5, m1_std5
-            )
+        if b1 is not None or b5 is not None:
+            # Single-row HGBDT calls pay ~7ms OpenMP barrier spin-up unless limited to 1 thread.
+            with threadpool_limits(limits=1, user_api="openmp"):
+                if b1 is not None:
+                    vec1, m1_mean1, _ = b1
+                    r1 = (
+                        float(self.hybrid_bundle.models[1].predict(vec1.reshape(1, -1))[0])
+                        if self.hybrid_bundle is not None and 1 in self.hybrid_bundle.models
+                        else 0.0
+                    )
+                    pred_h1 = m1_mean1 + r1
+
+                if b5 is not None:
+                    vec5, m1_mean5, m1_std5 = b5
+                    r5 = (
+                        float(self.hybrid_bundle.models[5].predict(vec5.reshape(1, -1))[0])
+                        if self.hybrid_bundle is not None and 5 in self.hybrid_bundle.models
+                        else 0.0
+                    )
+                    pred_h5 = m1_mean5 + r5
+                    pred_h5_hw80 = self._aci_h5.register(
+                        lp.driver_number, lp.lap_number + 5, pred_h5, m1_std5
+                    )
 
         self._cars[lp.driver_number] = _CarLiveState(
             last_lap=lp,

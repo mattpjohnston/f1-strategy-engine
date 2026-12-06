@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from typing import cast
 
 from f1strat.data import RaceData, load_race
 from f1strat.evaluate import DEFAULT_DATA_DIR, DEFAULT_OUT_DIR, HORIZONS, summarize_points
-from f1strat.manifest import RACES, SplitName
+from f1strat.manifest import RACES, SplitName, discover_cached_races
 from f1strat.ml_pace import evaluate_hybrid_pace, fit_hybrid_residual_models, summarize_spike_a
 from f1strat.ml_pit_policy import run_pit_policy_spike
 from f1strat.models import fit_priors
@@ -17,17 +18,26 @@ FloatMap = dict[str, float]
 NestedFloatMap = dict[str, FloatMap]
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run ML-1 pace and ML-2 pit-policy benchmarks.")
+    parser.add_argument(
+        "--all-cached",
+        action="store_true",
+        help="Evaluate on all complete locally cached 2023-2026 races instead of 20-race manifest.",
+    )
+    args = parser.parse_args(argv)
+
     data_dir = DEFAULT_DATA_DIR
     out_dir = DEFAULT_OUT_DIR
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    specs = discover_cached_races(data_dir, require_pits=True) if args.all_cached else list(RACES)
     races_by_split: dict[SplitName, list[RaceData]] = {
         "train_2024": [],
         "holdout_2025": [],
         "reg_shift_2026": [],
     }
-    for spec in RACES:
+    for spec in specs:
         races_by_split[spec.split].append(load_race(spec, data_dir))
 
     priors = fit_priors(races_by_split["train_2024"])
@@ -127,9 +137,12 @@ def main() -> int:
         top_f = cast(list[object], sd["top_features_pr_auc_drop"])
         print("  Top features (PR-AUC drop):", top_f[:6])
 
-    out_path = out_dir / "ml_spikes_report.json"
+    tag = "all86" if args.all_cached else "manifest20"
+    out_path = out_dir / (
+        f"ml_spikes_report_{tag}.json" if args.all_cached else "ml_spikes_report.json"
+    )
     out_path.write_text(
-        json.dumps({"spike_a": spike_a_out, "spike_b": spike_b_out}, indent=2),
+        json.dumps({"dataset": tag, "spike_a": spike_a_out, "spike_b": spike_b_out}, indent=2),
         encoding="utf-8",
     )
     print(f"\nSaved ML spike report to {out_path}")

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from typing import cast
 
 from f1strat.data import RaceData, load_race
 from f1strat.evaluate import DEFAULT_DATA_DIR, DEFAULT_OUT_DIR
-from f1strat.manifest import RACES, SplitName
+from f1strat.manifest import RACES, SplitName, discover_cached_races
 from f1strat.ml_overtake import evaluate_overtake_benchmark
 from f1strat.models import fit_priors
 
@@ -16,17 +17,26 @@ FloatMap = dict[str, float]
 NestedFloatMap = dict[str, FloatMap]
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run Workstream 3 overtake & traffic-delay ML.")
+    parser.add_argument(
+        "--all-cached",
+        action="store_true",
+        help="Evaluate on all complete locally cached 2023-2026 races instead of 20-race manifest.",
+    )
+    args = parser.parse_args(argv)
+
     data_dir = DEFAULT_DATA_DIR
     out_dir = DEFAULT_OUT_DIR
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    specs = discover_cached_races(data_dir, require_pits=True) if args.all_cached else list(RACES)
     races_by_split: dict[SplitName, list[RaceData]] = {
         "train_2024": [],
         "holdout_2025": [],
         "reg_shift_2026": [],
     }
-    for spec in RACES:
+    for spec in specs:
         races_by_split[spec.split].append(load_race(spec, data_dir))
 
     priors = fit_priors(races_by_split["train_2024"])
@@ -103,7 +113,10 @@ def main() -> int:
         )
         print(f"    Top delay features (MAE increase s): {top_delay_str}")
 
-    out_path = out_dir / "ws3_overtake_report.json"
+    tag = "all86" if args.all_cached else "manifest20"
+    out_path = out_dir / (
+        f"ws3_overtake_report_{tag}.json" if args.all_cached else "ws3_overtake_report.json"
+    )
     out_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(f"\nSaved Workstream 3 overtake report to {out_path}")
     return 0
