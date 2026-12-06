@@ -23,6 +23,10 @@ from f1strat.snapshot import CarSnapshot, RaceSnapshot
 DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 
 
+@pytest.mark.skipif(
+    not (DATA_DIR / "2025_10014_Sakhir" / "laps.json").exists(),
+    reason="Local OpenF1 snapshot cache not present in CI",
+)
 def test_real_bahrain_2025_json_files_pass_pydantic_edge_validation() -> None:
     rdir = DATA_DIR / "2025_10014_Sakhir"
     assert len(load_laps_json(rdir / "laps.json")) > 1000

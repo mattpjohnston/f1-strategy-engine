@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from f1strat.data import load_race
 from f1strat.events import LapEvent, RaceControlEvent, build_event_stream
 from f1strat.manifest import RACES
@@ -13,6 +15,10 @@ from f1strat.snapshot import compute_pit_corrected_positions
 DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 
 
+@pytest.mark.skipif(
+    not (DATA_DIR / "2025_10014_Sakhir" / "laps.json").exists(),
+    reason="Local OpenF1 snapshot cache not present in CI",
+)
 def test_bahrain_2025_norris_penalty_detected_causally_before_pit() -> None:
     """Real regression check: NOR (#4) 5s penalty is active before L10 pit and clears after pit."""
     spec = next(r for r in RACES if r.session_key == 10014)

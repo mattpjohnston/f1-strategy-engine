@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from f1strat.data import LapRecord, load_race
 from f1strat.engine import StrategyEngine
 from f1strat.events import LapEvent, build_event_stream
@@ -14,6 +16,10 @@ from f1strat.models import HierarchicalOnlineForecaster, fit_priors
 DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 
 
+@pytest.mark.skipif(
+    not (DATA_DIR / "2024_9472_Sakhir" / "laps.json").exists(),
+    reason="Local OpenF1 snapshot cache not present in CI",
+)
 def test_team_clustered_pooling_weights_teammate_above_other_teams() -> None:
     """Teammate slope evidence must pull target car more strongly than an unrelated team."""
     train_races = [load_race(r, DATA_DIR) for r in RACES if r.session_key == 9472]
@@ -67,6 +73,10 @@ def test_delayed_feedback_aci_scales_step_inversely_with_horizon() -> None:
     assert abs(aci10.step_size - 0.004) < 1e-9
 
 
+@pytest.mark.skipif(
+    not (DATA_DIR / "2025_10014_Sakhir" / "laps.json").exists(),
+    reason="Local OpenF1 snapshot cache not present in CI",
+)
 def test_strategy_engine_emits_validated_bahrain_2025_snapshot_with_penalty() -> None:
     train_races = [load_race(r, DATA_DIR) for r in RACES if r.session_key == 9472]
     priors = fit_priors(train_races)
