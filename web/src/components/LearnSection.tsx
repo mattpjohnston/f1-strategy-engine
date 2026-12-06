@@ -11,9 +11,7 @@ import {
 } from "../lib/socratic";
 import { tokens } from "../styles/tokens.stylex";
 
-const progressStore = createLocalProgressStore("f1-strategy-lab", {
-  legacyKey: "f1strat-mastery-v1",
-});
+const progressStore = createLocalProgressStore();
 
 const styles = stylex.create({
   section: {
@@ -259,7 +257,6 @@ export function LearnSection() {
   const [activeScenarioId, setActiveScenarioId] = createSignal(PIT_WALL_SCENARIOS[0].id);
   const [decisions, setDecisions] = createSignal<Record<string, string>>({});
   const [copiedMsg, setCopiedMsg] = createSignal(false);
-  const [exportedMsg, setExportedMsg] = createSignal(false);
 
   // Interactive bake-off & sabotage controls across chapters 1-4
   const [leakageOn, setLeakageOn] = createSignal(false);
@@ -297,24 +294,6 @@ export function LearnSection() {
     void progressStore.recordDecision(scenarioId, optionId).then((snap) => {
       setDecisions(decisionsFromSnapshot(snap));
     });
-  };
-
-  const exportProgressSnapshot = async () => {
-    const json = await progressStore.exportJson();
-    try {
-      const blob = new Blob([json], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "f1-strategy-lab-progress.json";
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch {
-      // Fallback for environments blocking programmatic downloads
-      await navigator.clipboard?.writeText(json).catch(() => undefined);
-    }
-    setExportedMsg(true);
-    window.setTimeout(() => setExportedMsg(false), 2600);
   };
 
   const copySocraticPacket = async () => {
@@ -400,14 +379,6 @@ export function LearnSection() {
             onClick={() => void copySocraticPacket()}
           >
             {copiedMsg() ? "Copied Socratic Packet" : "Copy Socratic Packet"}
-          </button>
-          <button
-            type="button"
-            id="btn-export-progress"
-            {...stylex.attrs(styles.toggleBtn)}
-            onClick={() => void exportProgressSnapshot()}
-          >
-            {exportedMsg() ? "Exported Progress JSON" : "Export Progress JSON"}
           </button>
           <button
             type="button"

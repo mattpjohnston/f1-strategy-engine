@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  createLocalProgressStore,
-  mergeProgressSnapshots,
-  migrateLegacyDecisions,
-  type StorageLike,
-} from "./progressStore";
+import { createLocalProgressStore, type StorageLike } from "./progressStore";
 import {
   F1_CROSS_LAB_LINKS,
   F1_SOURCES,
@@ -65,37 +60,26 @@ describe("F1 Socratic Context & Pit-Wall Scenarios", () => {
     expect(unlocked).toContain("22.52");
   });
 
-  it("migrates legacy mastery keys, merges deterministically, and round-trips JSON export/import", async () => {
-    const storage = createMemoryStorage({
-      "f1strat-mastery-v1": JSON.stringify({ "pf-bahrain-2023": "box-l14" }),
-    });
-    const store = createLocalProgressStore("f1-strategy-lab", {
-      legacyKey: "f1strat-mastery-v1",
+  it("persists decisions across loads, increments attempts, and ignores malformed storage JSON", async () => {
+    const storage = createMemoryStorage();
+    const store = createLocalProgressStore("principia-progress-v1:f1-strategy-lab", storage);
+
+    await store.recordDecision("pf-bahrain-2023", "box-l14");
+    const updated = await store.recordDecision("pf-bahrain-2023", "extend-l18");
+    expect(updated.decisions["pf-bahrain-2023"]?.attempts).toBe(2);
+    expect(updated.decisions["pf-bahrain-2023"]?.chosenOption).toBe("extend-l18");
+
+    const reloaded = await createLocalProgressStore(
+      "principia-progress-v1:f1-strategy-lab",
       storage,
-    });
+    ).load();
+    expect(reloaded.decisions["pf-bahrain-2023"]?.chosenOption).toBe("extend-l18");
 
-    const loaded = await store.load();
-    expect(loaded.schemaVersion).toBe(1);
-    expect(loaded.decisions["pf-bahrain-2023"]?.chosenOption).toBe("box-l14");
-
-    await store.recordDecision("pf-silverstone-2024", "box-inter-l27");
-    const exported = await store.exportJson();
-
-    const remoteSnap = migrateLegacyDecisions(
-      "f1-strategy-lab",
-      JSON.stringify({ "pf-las-vegas-2024": "extend-hard" }),
-      "2026-12-06T20:00:00.000Z",
+    const corruptStore = createLocalProgressStore(
+      "principia-progress-v1:f1-strategy-lab",
+      createMemoryStorage({ "principia-progress-v1:f1-strategy-lab": "{broken" }),
     );
-    expect(remoteSnap).not.toBeNull();
-    const merged = mergeProgressSnapshots(await store.load(), remoteSnap!);
-    expect(merged.decisions["pf-bahrain-2023"]?.chosenOption).toBe("box-l14");
-    expect(merged.decisions["pf-silverstone-2024"]?.chosenOption).toBe("box-inter-l27");
-    expect(merged.decisions["pf-las-vegas-2024"]?.chosenOption).toBe("extend-hard");
-
-    const secondStore = createLocalProgressStore("f1-strategy-lab", {
-      storage: createMemoryStorage(),
-    });
-    const imported = await secondStore.importJson(exported);
-    expect(imported.decisions["pf-silverstone-2024"]?.chosenOption).toBe("box-inter-l27");
+    const safe = await corruptStore.load();
+    expect(safe.decisions).toEqual({});
   });
 });
